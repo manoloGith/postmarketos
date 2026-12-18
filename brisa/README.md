@@ -25,9 +25,9 @@ doas ./brisa --instalar        # servicio OpenRC, permisos de brillo y de apagad
 doas rc-service brisa start    # arrancarla ya, sin reiniciar
 ```
 
-Además deja el arranque **sin logos ni textos de postmarketOS**: añade `pmos.nosplash quiet loglevel=1 vt.global_cursor_default=0 console=tty2` en `/etc/deviceinfo`, quita el login de `tty1` y regenera el arranque con `mkinitfs`. Brisa arranca en el nivel `boot` de OpenRC, en cuanto la pantalla está disponible, y muestra el logo **Gema** con una barra de carga que avanza según los servicios que van arrancando.
+Además deja el arranque **sin logos ni textos de postmarketOS**: añade `pmos.nosplash quiet loglevel=1 vt.global_cursor_default=0 console=tty2` en `/etc/deviceinfo`, quita el login de `tty1` y regenera el arranque con `mkinitfs`. Brisa arranca en el nivel `sysinit` de OpenRC, en cuanto la pantalla está disponible (la táctil se incorpora cuando udev la detecta); como lk2nd arranca el boot.img grabado a 512 KiB en la partición boot, el instalador también lo actualiza ahí (comprobando antes que lk2nd está en su sitio), y muestra el logo **Gema** con una barra de carga que avanza según los servicios que van arrancando.
 
-La configuración queda en `/etc/conf.d/brisa` y el registro en `/var/log/brisa.log`. `doas brisa --desinstalar` lo deshace todo.
+La configuración queda en `/etc/conf.d/brisa` y el registro en `/run/brisa.log`. `doas brisa --desinstalar` lo deshace todo.
 
 ## Logo del bootloader (sustituye al de OnePlus)
 

@@ -161,8 +161,18 @@ pub fn ejecutar(con_arranque: bool) -> Result<(), Box<dyn std::error::Error>> {
     // Sesión: con LIBSEAT_BACKEND=noop abre los dispositivos directamente
     // (el usuario debe estar en los grupos video e input).
     let (mut sesion, aviso_sesion) = LibSeatSession::new()?;
+    let uptime = std::fs::read_to_string("/proc/uptime").unwrap_or_default();
+    info!("Brisa {} empieza (segundos desde el encendido: {})", env!("CARGO_PKG_VERSION"), uptime.split_whitespace().next().unwrap_or("?"));
     info!("Sesión en el asiento {}", sesion.seat());
 
+    // Tan pronto en el arranque, el driver de la pantalla puede no estar aún.
+    let espera = Instant::now();
+    while !std::path::Path::new("/dev/dri/card0").exists() && espera.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if espera.elapsed() > Duration::from_millis(100) {
+        info!("La pantalla apareció tras {:.1} s de espera", espera.elapsed().as_secs_f32());
+    }
     let ruta_gpu = smithay::backend::udev::primary_gpu(sesion.seat())
         .ok()
         .flatten()

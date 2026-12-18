@@ -22,6 +22,11 @@ const UDEV: &str = "/etc/udev/rules.d/90-brisa-brillo.rules";
 const DEVICEINFO: &str = "/etc/deviceinfo";
 const INITTAB: &str = "/etc/inittab";
 const EXTLINUX: &str = "/boot/extlinux/extlinux.conf";
+const BOOT_IMG: &str = "/boot/boot.img";
+const PARTICION_BOOT: &str = "/dev/disk/by-partlabel/boot";
+/// lk2nd ocupa el principio de la partición boot; el boot.img real va a 512 KiB.
+const DESPLAZAMIENTO_LK2ND: usize = 512 * 1024;
+const REGISTRO: &str = "/run/brisa.log";
 /// Sin logo de postmarketOS, sin mensajes y la consola en tty2 (que no se ve).
 const CMDLINE_BRISA: &str = "pmos.nosplash quiet loglevel=1 vt.global_cursor_default=0 console=tty2";
 const MARCA: &str = "#brisa# ";
@@ -77,20 +82,20 @@ supervisor=supervise-daemon
 command="{BINARIO}"
 command_args="--arranque"
 command_user="${{BRISA_USUARIO:-{usuario}}}"
-output_log="/var/log/brisa.log"
-error_log="/var/log/brisa.log"
+output_log="{REGISTRO}"
+error_log="{REGISTRO}"
 respawn_delay=2
 respawn_max=5
 respawn_period=60
 supervise_daemon_args="--env LIBSEAT_BACKEND=noop --env BRISA_TEXTO=${{BRISA_TEXTO:-1.2}} --env BRISA_APAGADO=${{BRISA_APAGADO:-30}}"
 
+# Arranca en sysinit, en cuanto hay pantalla: la táctil llega después por udev.
 depend() {{
-	need localmount
-	after udev udev-trigger udev-settle
+	after devfs sysfs dmesg
 }}
 
 start_pre() {{
-	checkpath -f -o "$command_user" -m 0644 /var/log/brisa.log
+	checkpath -f -o "$command_user" -m 0644 {REGISTRO}
 }}
 "#
     )
@@ -172,12 +177,14 @@ pub fn instalar() -> Resultado {
     escribir(SERVICIO, &servicio(&usuario), 0o755)?;
     fs::create_dir_all("/var/lib/brisa")?;
     ejecutar("chown", &[&usuario, "/var/lib/brisa"]);
-    ejecutar("rc-update", &["del", "brisa", "default"]); // instalaciones anteriores
-    ejecutar("rc-update", &["add", "brisa", "boot"]);
+    for nivel in ["default", "boot"] {
+        ejecutar("rc-update", &["del", "brisa", nivel]); // instalaciones anteriores
+    }
+    ejecutar("rc-update", &["add", "brisa", "sysinit"]);
 
     println!("\nListo. Brisa arrancará sola al encender el móvil.");
     println!("Reinicia el móvil para ver el arranque nuevo (o ya: doas rc-service brisa restart)");
-    println!("Registro:                             /var/log/brisa.log");
+    println!("Registro:                             {REGISTRO}");
     println!("Para quitarla:                        doas brisa --desinstalar");
     Ok(())
 }
@@ -188,7 +195,9 @@ pub fn desinstalar() -> Resultado {
     }
     ejecutar("rc-service", &["brisa", "stop"]);
     ejecutar("rc-update", &["del", "brisa", "default"]);
-    ejecutar("rc-update", &["del", "brisa", "boot"]);
+    for nivel in ["sysinit", "boot", "default"] {
+        ejecutar("rc-update", &["del", "brisa", nivel]);
+    }
     if let Err(e) = arranque_silencioso(false) {
         println!("  (aviso) no se pudo restaurar el arranque: {e}");
     }
@@ -252,6 +261,46 @@ fn arranque_silencioso(activar: bool) -> Resultado {
     if !ok {
         return Err("extlinux.conf no recoge los cambios".into());
     }
+    actualizar_boot_lk2nd(activar)
+}
+
+/// lk2nd arranca el boot.img grabado a 512 KiB en la partición boot, no el de
+/// /boot: hay que copiar ahí el que acaba de generar mkinitfs. Solo se hace si
+/// todo está donde debe (lk2nd al principio y un boot.img a 512 KiB).
+fn actualizar_boot_lk2nd(activar: bool) -> Resultado {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let nuevo = fs::read(BOOT_IMG)?;
+    if nuevo.len() < 1024 || &nuevo[..8] != b"ANDROID!" {
+        return Err(format!("{BOOT_IMG} no es un boot.img válido").into());
+    }
+    let cmdline = String::from_utf8_lossy(&nuevo[64..64 + 512]).to_string();
+    if cmdline.contains("pmos.nosplash") != activar {
+        return Err(format!("{BOOT_IMG} no lleva los parámetros esperados: {}", cmdline.trim_end_matches('\0')).into());
+    }
+    let mut part = fs::OpenOptions::new().read(true).write(true).open(PARTICION_BOOT)?;
+    let tamaño = part.seek(SeekFrom::End(0))? as usize;
+    let mut cabeza = vec![0u8; DESPLAZAMIENTO_LK2ND + 8];
+    part.seek(SeekFrom::Start(0))?;
+    part.read_exact(&mut cabeza)?;
+    let hay_lk2nd = &cabeza[..8] == b"ANDROID!" && cabeza[..DESPLAZAMIENTO_LK2ND].windows(5).any(|w| w == b"lk2nd");
+    let hay_boot = &cabeza[DESPLAZAMIENTO_LK2ND..] == b"ANDROID!";
+    if !hay_lk2nd || !hay_boot {
+        println!("  partición boot: no parece lk2nd + boot.img; no se toca");
+        return Ok(());
+    }
+    if DESPLAZAMIENTO_LK2ND + nuevo.len() > tamaño {
+        return Err("el boot.img nuevo no cabe en la partición boot".into());
+    }
+    part.seek(SeekFrom::Start(DESPLAZAMIENTO_LK2ND as u64))?;
+    part.write_all(&nuevo)?;
+    part.sync_all()?;
+    let mut leido = vec![0u8; nuevo.len()];
+    part.seek(SeekFrom::Start(DESPLAZAMIENTO_LK2ND as u64))?;
+    part.read_exact(&mut leido)?;
+    if leido != nuevo {
+        return Err("el boot.img escrito no coincide al leerlo".into());
+    }
+    println!("  partición boot (detrás de lk2nd): actualizada y comprobada");
     Ok(())
 }
 
