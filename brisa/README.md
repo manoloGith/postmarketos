@@ -12,6 +12,21 @@ Interfaz táctil ligera, escrita en Rust con [Smithay](https://github.com/Smitha
 - En reposo no se pinta nada (0 % de CPU); solo se redibuja con un toque, una animación o el cambio de minuto.
 - Las fuentes se leen directamente del binario, sin copiarlas a RAM.
 
+## Botón de encendido y arranque automático
+
+- **Pulsación corta:** apaga o enciende la pantalla.
+- **Pulsación larga:** ventana con **Apagar** y **Reiniciar** (tocar fuera la cierra).
+- La pantalla se apaga sola tras **30 s** sin uso (`BRISA_APAGADO`).
+
+Para que arranque sola al encender el móvil:
+
+```sh
+doas ./brisa --instalar        # servicio OpenRC, permisos de brillo y de apagado
+doas rc-service brisa start    # arrancarla ya, sin reiniciar
+```
+
+La configuración queda en `/etc/conf.d/brisa` y el registro en `/var/log/brisa.log`. `doas brisa --desinstalar` lo deshace todo.
+
 ## Probar en el móvil
 
 Una sola vez:

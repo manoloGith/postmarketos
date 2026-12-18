@@ -13,6 +13,7 @@ use smithay::utils::{Rectangle, Transform};
 use crate::escena::Escena;
 
 enum Accion {
+    MenuApagado,
     Bajar(f32, f32),
     Mover(f32, f32),
     Subir,
@@ -51,10 +52,14 @@ pub fn ejecutar(dir: &Path, ancho: i32, alto: i32, todas: bool) -> Result<(), Bo
     guion.push((6.2, Accion::Bajar(nx, ny)));
     guion.push((6.32, Accion::Subir));
     deslizar(7.9, &mut guion);
+    // Pulsación larga del botón de encendido y «Apagar»
+    guion.push((9.0, Accion::MenuApagado));
+    guion.push((9.9, Accion::Bajar(w / 2.0 - 190.0 * e, h / 2.0 + 40.0 * e)));
+    guion.push((10.0, Accion::Subir));
 
     let fps = 30.0;
-    let total = 9.6;
-    let clave = [0.4, 2.2, 2.9, 3.4, 4.75, 4.95, 5.4, 6.6, 8.1];
+    let total = 11.2;
+    let clave = [0.4, 2.2, 2.9, 3.4, 4.75, 4.95, 5.4, 6.6, 8.1, 9.1, 9.6, 10.25, 11.0];
     let n = (total * fps) as usize;
     let mut idx_guion = 0;
     let tamaño = (ancho, alto).into();
@@ -63,6 +68,7 @@ pub fn ejecutar(dir: &Path, ancho: i32, alto: i32, todas: bool) -> Result<(), Bo
         let t = f as f32 / fps;
         while idx_guion < guion.len() && guion[idx_guion].0 <= t {
             match guion[idx_guion].1 {
+                Accion::MenuApagado => escena.abrir_menu_apagado(),
                 Accion::Bajar(x, y) => escena.toque_inicio(0, x, y),
                 Accion::Mover(x, y) => escena.toque_mover(0, x, y),
                 Accion::Subir => escena.toque_fin(0),

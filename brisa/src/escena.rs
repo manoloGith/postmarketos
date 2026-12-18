@@ -81,7 +81,26 @@ enum ModoToque {
     Nada,
     Icono(usize),
     CerrarApp,
+    Menu,
 }
+
+/// Acción que pide la ventana de apagado.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum AccionSistema {
+    Apagar,
+    Reiniciar,
+}
+
+/// Ventana de apagado (pulsación larga del botón de encendido).
+struct MenuApagado {
+    /// Momento en que se confirmó una acción (para la animación de salida).
+    confirmado: Option<(AccionSistema, f32)>,
+    entregada: bool,
+}
+
+// Medidas de la ventana en el diseño de 1080 px.
+const MENU_W: f32 = 840.0;
+const MENU_H: f32 = 600.0;
 
 struct Toque {
     id: u32,
@@ -105,6 +124,8 @@ struct Texturas {
     barra_oscura: Option<GlesTexture>,
     widget: Option<GlesTexture>,
     app: Option<GlesTexture>,
+    menu: Option<GlesTexture>,
+    menu_aviso: Option<GlesTexture>,
 }
 
 pub struct Escena {
@@ -122,6 +143,8 @@ pub struct Escena {
     abrir: Muelle,
     arrastre: Muelle,
     pulsar: Muelle,
+    menu: Option<MenuApagado>,
+    menu_m: Muelle,
     sucio: bool,
 }
 
@@ -191,6 +214,8 @@ impl Escena {
                 barra_oscura: None,
                 widget: None,
                 app: None,
+                menu: None,
+                menu_aviso: None,
             },
             t: 0.0,
             minuto: String::new(),
@@ -199,6 +224,8 @@ impl Escena {
             abrir: Muelle::new(0.0, 170.0, 0.12),
             arrastre: Muelle::new(0.0, 260.0, 0.0),
             pulsar: Muelle::new(0.0, 600.0, 0.0),
+            menu: None,
+            menu_m: Muelle::new(0.0, 260.0, 0.18),
             sucio: true,
         };
         esc.preparar(r)?;
@@ -252,7 +279,9 @@ impl Escena {
         if self.toque.is_some() {
             return; // de momento, un solo dedo
         }
-        let modo = if self.app_abierta.is_some() {
+        let modo = if self.menu.is_some() {
+            ModoToque::Menu
+        } else if self.app_abierta.is_some() {
             if y > self.alto - 130.0 * self.e && self.abrir.objetivo > 0.5 {
                 ModoToque::CerrarApp
             } else {
@@ -317,8 +346,83 @@ impl Escena {
                     self.arrastre.ir_a(0.0);
                 }
             }
+            ModoToque::Menu => self.toque_menu(toque.x, toque.y),
             ModoToque::Nada => {}
         }
+        self.sucio = true;
+    }
+
+    // ---------- ventana de apagado ----------
+
+    fn caja_menu(&self) -> Caja {
+        let (w, h) = (MENU_W * self.e, MENU_H * self.e);
+        Caja { x: (self.ancho - w) / 2.0, y: (self.alto - h) / 2.0, w, h }
+    }
+
+    pub fn abrir_menu_apagado(&mut self) {
+        if self.menu.is_none() {
+            self.menu = Some(MenuApagado { confirmado: None, entregada: false });
+            self.menu_m.fijar(0.0, 0.0);
+        }
+        self.menu_m.ir_a(1.0);
+        self.toque = None;
+        self.pulsar.ir_a(0.0);
+        self.sucio = true;
+    }
+
+    pub fn cerrar_menu_apagado(&mut self) {
+        if let Some(m) = &self.menu {
+            if m.confirmado.is_none() {
+                self.menu_m.ir_a(0.0);
+            }
+        }
+    }
+
+    pub fn menu_abierto(&self) -> bool {
+        self.menu.is_some() && self.menu_m.objetivo > 0.5
+    }
+
+    fn toque_menu(&mut self, x: f32, y: f32) {
+        let c = self.caja_menu();
+        let e = self.e;
+        let t = self.t;
+        let Some(m) = &mut self.menu else { return };
+        if m.confirmado.is_some() {
+            return;
+        }
+        let dentro = |cx: f32, cy: f32, r: f32| ((x - (c.x + cx * e)).powi(2) + (y - (c.y + cy * e)).powi(2)).sqrt() <= r * e;
+        if dentro(230.0, 340.0, 130.0) {
+            m.confirmado = Some((AccionSistema::Apagar, t));
+            self.tex.menu_aviso = None;
+        } else if dentro(610.0, 340.0, 130.0) {
+            m.confirmado = Some((AccionSistema::Reiniciar, t));
+            self.tex.menu_aviso = None;
+        } else if !c.contiene(x, y) {
+            // Toque fuera de la ventana: se cierra
+            self.menu_m.ir_a(0.0);
+        }
+    }
+
+    /// La acción confirmada, cuando su animación ya se ha visto (una sola vez).
+    pub fn tomar_accion(&mut self) -> Option<AccionSistema> {
+        let t = self.t;
+        let m = self.menu.as_mut()?;
+        match m.confirmado {
+            Some((a, t0)) if !m.entregada && t - t0 > 0.9 => {
+                m.entregada = true;
+                Some(a)
+            }
+            _ => None,
+        }
+    }
+
+    /// Si apagar o reiniciar falla, se cierra la ventana y se vuelve a Brisa.
+    pub fn accion_fallida(&mut self) {
+        if let Some(m) = &mut self.menu {
+            m.confirmado = None;
+            m.entregada = false;
+        }
+        self.menu_m.ir_a(0.0);
         self.sucio = true;
     }
 
@@ -353,6 +457,14 @@ impl Escena {
         vivo |= self.abrir.avanzar(dt);
         vivo |= self.arrastre.avanzar(dt);
         vivo |= self.pulsar.avanzar(dt);
+        vivo |= self.menu_m.avanzar(dt);
+        if self.menu.is_some() && self.menu_m.objetivo == 0.0 && self.menu_m.en_reposo() {
+            self.menu = None; // las texturas se sueltan en preparar()
+            vivo = true;
+        }
+        if self.menu.as_ref().is_some_and(|m| m.confirmado.is_some()) {
+            vivo = true;
+        }
         if self.app_abierta.is_some() && self.abrir.objetivo == 0.0 && self.abrir.en_reposo() {
             self.app_abierta = None; // la textura se suelta en preparar()
             vivo = true;
@@ -381,7 +493,56 @@ impl Escena {
             (None, true) => self.tex.app = None, // libera la memoria de la GPU
             _ => {}
         }
+        match &self.menu {
+            Some(m) => {
+                if self.tex.menu.is_none() {
+                    self.tex.menu = Some(subir(r, self.pintar_menu())?);
+                }
+                if let (Some((accion, _)), None) = (m.confirmado, &self.tex.menu_aviso) {
+                    self.tex.menu_aviso = Some(subir(r, self.pintar_aviso(accion))?);
+                }
+            }
+            None => {
+                self.tex.menu = None;
+                self.tex.menu_aviso = None;
+            }
+        }
         Ok(())
+    }
+
+    fn pintar_menu(&self) -> Pixmap {
+        let (e, tx) = (self.e, self.tx);
+        let (w, h) = (MENU_W * e, MENU_H * e);
+        let mut l = Pixmap::new(w as u32, h as u32).unwrap();
+        dibujo::rellenar_redondeado(&mut l, 0.0, 0.0, w, h, 66.0 * e, color(38, 38, 50, 248));
+        dibujo::borde_redondeado(&mut l, 1.0, 1.0, w - 2.0, h - 2.0, 65.0 * e, 1.5, color(255, 255, 255, 50));
+        let f = &self.fuentes;
+        let blanco = [255, 255, 255, 255];
+        f.escribir(&mut l, "OnePlus One", w / 2.0, 120.0 * e, 30.0 * tx, Peso::Seminegrita, blanco, Alineacion::Centro);
+        let boton = |l: &mut Pixmap, cx: f32, fondo: &str, glifo: &str, texto: &str| {
+            let d = (210.0 * e) as u32;
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="12" fill="{fondo}"/><g transform="translate(5.5 5.5) scale(0.54)" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">{glifo}</g></svg>"##
+            );
+            let icono = dibujo::svg(&svg, d, d);
+            l.draw_pixmap((cx * e - d as f32 / 2.0) as i32, (235.0 * e) as i32, icono.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            f.escribir(l, texto, cx * e, 500.0 * e, 28.0 * tx, Peso::Media, blanco, Alineacion::Centro);
+        };
+        boton(&mut l, 230.0, "#ff453a", r##"<path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/>"##, "Apagar");
+        boton(&mut l, 610.0, "rgba(255,255,255,0.22)", r##"<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/>"##, "Reiniciar");
+        l
+    }
+
+    fn pintar_aviso(&self, accion: AccionSistema) -> Pixmap {
+        let tx = self.tx;
+        let texto = match accion {
+            AccionSistema::Apagar => "Apagando…",
+            AccionSistema::Reiniciar => "Reiniciando…",
+        };
+        let w = self.fuentes.medir(texto, 40.0 * tx, Peso::Media) + 40.0 * tx;
+        let mut l = Pixmap::new(w as u32, (80.0 * tx) as u32).unwrap();
+        self.fuentes.escribir(&mut l, texto, w / 2.0, 56.0 * tx, 40.0 * tx, Peso::Media, [255, 255, 255, 230], Alineacion::Centro);
+        l
     }
 
     fn pintar_barra(&self, ahora: &chrono::DateTime<chrono::Local>, c: [u8; 4]) -> Pixmap {
@@ -580,6 +741,26 @@ impl Escena {
         let p = Caja { x: (self.ancho - pw) / 2.0, y: self.alto - 33.0 * self.e - ph, w: pw, h: ph };
         pintar(frame, pc, p, 1.0 - k)?;
         pintar(frame, &self.tex.pastilla_oscura, p, k)?;
+
+        // Ventana de apagado
+        if let Some(m) = &self.menu {
+            let v = self.menu_m.valor.clamp(0.0, 1.0);
+            frame.draw_solid(todo, &[todo], Color32F::new(0.0, 0.0, 0.0, 0.62 * v))?;
+            let fin = m.confirmado.map(|(_, t0)| ((self.t - t0) / 0.6).clamp(0.0, 1.0)).unwrap_or(0.0);
+            if let Some(tex) = &self.tex.menu {
+                let c = self.caja_menu();
+                let s = 0.9 + 0.1 * self.menu_m.valor;
+                let c = c.escalar(s, c.x + c.w / 2.0, c.y + c.h / 2.0);
+                pintar(frame, tex, c, v * (1.0 - fin))?;
+            }
+            if fin > 0.0 {
+                frame.draw_solid(todo, &[todo], Color32F::new(0.0, 0.0, 0.0, fin))?;
+                if let Some(a) = &self.tex.menu_aviso {
+                    let (w, h) = (a.size().w as f32, a.size().h as f32);
+                    pintar(frame, a, Caja { x: (self.ancho - w) / 2.0, y: (self.alto - h) / 2.0, w, h }, fin)?;
+                }
+            }
+        }
         Ok(())
     }
 }

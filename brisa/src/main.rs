@@ -1,13 +1,16 @@
 //! Brisa: interfaz táctil ligera para el OnePlus One con Nura (postmarketOS).
 //!
 //! Uso en el móvil:   LIBSEAT_BACKEND=noop brisa
+//! Instalar:          doas ./brisa --instalar   (arranque automático)
 //! Prueba en un PC:   brisa --captura carpeta [--tam 1080x1920] [--todas]
 
 mod captura;
 mod dibujo;
 mod drm;
 mod escena;
+mod instalar;
 mod muelle;
+mod pantalla;
 mod sistema;
 
 use tracing_subscriber::EnvFilter;
@@ -29,6 +32,10 @@ fn main() {
         }
         let todas = args.iter().any(|a| a == "--todas");
         captura::ejecutar(std::path::Path::new(&dir), w, h, todas)
+    } else if args.iter().any(|a| a == "--instalar") {
+        instalar::instalar()
+    } else if args.iter().any(|a| a == "--desinstalar") {
+        instalar::desinstalar()
     } else if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("brisa {}", env!("CARGO_PKG_VERSION"));
         Ok(())

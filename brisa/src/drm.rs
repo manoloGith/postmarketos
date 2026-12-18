@@ -15,14 +15,26 @@ use smithay::backend::renderer::{Bind, Frame, Renderer};
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as EventoSesion, Session};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay::reexports::calloop::EventLoop;
+use smithay::reexports::calloop::{EventLoop, LoopHandle};
 use smithay::reexports::drm::control::{connector, Device as _, ModeTypeFlags};
 use smithay::reexports::input::Libinput;
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::utils::{DeviceFd, Transform};
 use tracing::{error, info, warn};
 
-use crate::escena::Escena;
+use crate::escena::{AccionSistema, Escena};
+use crate::pantalla::Pantalla;
+
+/// Código evdev del botón de encendido (KEY_POWER) más el desplazamiento de xkb.
+const BOTON_ENCENDIDO: u32 = 116 + 8;
+/// Pulsación larga del botón de encendido.
+const PULSACION_LARGA: Duration = Duration::from_millis(600);
+
+/// Segundos sin tocar la pantalla antes de apagarla (BRISA_APAGADO, por defecto 30).
+fn apagado_tras() -> Duration {
+    let s = std::env::var("BRISA_APAGADO").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(30);
+    Duration::from_secs(s.clamp(5, 3600))
+}
 
 type Superficie = GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>;
 
@@ -36,17 +48,30 @@ struct Estado {
     animando: bool,
     activo: bool,
     ultimo: Instant,
+    pantalla: Pantalla,
+    ultima_actividad: Instant,
+    dedo_en_pantalla: bool,
+    /// Pulsación del botón de encendido en curso: (número, inicio)
+    boton: Option<(u64, Instant)>,
+    pulsaciones: u64,
+    menu_por_boton: bool,
+    bucle: LoopHandle<'static, Estado>,
 }
 
 impl Estado {
     fn pintar(&mut self) {
-        if self.pendiente || !self.activo {
+        if self.pendiente || !self.activo || !self.pantalla.encendida() {
             return;
         }
         let ahora = Instant::now();
         let dt = (ahora - self.ultimo).as_secs_f32().min(1.0 / 20.0);
         self.ultimo = ahora;
         self.animando = self.escena.avanzar(dt);
+        if let Some(accion) = self.escena.tomar_accion() {
+            if !ejecutar_accion(accion) {
+                self.escena.accion_fallida();
+            }
+        }
         if let Err(e) = self.pintar_fotograma() {
             warn!("Error al pintar: {e}");
             self.superficie.reset_buffers();
@@ -67,6 +92,59 @@ impl Estado {
         Ok(())
     }
 
+    fn apagar_pantalla(&mut self) {
+        info!("Pantalla apagada");
+        self.escena.toque_cancelar();
+        self.escena.cerrar_menu_apagado();
+        self.dedo_en_pantalla = false;
+        self.pantalla.apagar();
+        self.animando = false;
+    }
+
+    fn encender_pantalla(&mut self) {
+        if self.pantalla.encendida() {
+            return;
+        }
+        info!("Pantalla encendida");
+        self.pantalla.encender();
+        self.ultima_actividad = Instant::now();
+        self.escena.marcar_sucio();
+        self.despertar();
+    }
+
+    fn boton_pulsado(&mut self) {
+        self.pulsaciones += 1;
+        let numero = self.pulsaciones;
+        self.boton = Some((numero, Instant::now()));
+        self.menu_por_boton = false;
+        // Si sigue pulsado al cumplirse el tiempo: ventana de apagado.
+        let _ = self.bucle.insert_source(Timer::from_duration(PULSACION_LARGA), move |_, _, st| {
+            if st.boton.map(|b| b.0) == Some(numero) {
+                st.menu_por_boton = true;
+                st.encender_pantalla();
+                st.escena.abrir_menu_apagado();
+                st.ultima_actividad = Instant::now();
+                st.despertar();
+            }
+            TimeoutAction::Drop
+        });
+    }
+
+    fn boton_soltado(&mut self) {
+        let Some((_, inicio)) = self.boton.take() else { return };
+        if self.menu_por_boton || inicio.elapsed() >= PULSACION_LARGA {
+            return; // la pulsación larga ya abrió la ventana
+        }
+        if !self.pantalla.encendida() {
+            self.encender_pantalla();
+        } else if self.escena.menu_abierto() {
+            self.escena.cerrar_menu_apagado();
+            self.despertar();
+        } else {
+            self.apagar_pantalla();
+        }
+    }
+
     /// Algo ha cambiado (toque, reloj): pintar en cuanto se pueda.
     fn despertar(&mut self) {
         if !self.animando && !self.pendiente {
@@ -77,7 +155,7 @@ impl Estado {
 }
 
 pub fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
-    let mut bucle: EventLoop<Estado> = EventLoop::try_new()?;
+    let mut bucle: EventLoop<'static, Estado> = EventLoop::try_new()?;
     let manejador = bucle.handle();
 
     // Sesión: con LIBSEAT_BACKEND=noop abre los dispositivos directamente
@@ -142,6 +220,13 @@ pub fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
         animando: true,
         activo: true,
         ultimo: Instant::now(),
+        pantalla: Pantalla::new(),
+        ultima_actividad: Instant::now(),
+        dedo_en_pantalla: false,
+        boton: None,
+        pulsaciones: 0,
+        menu_por_boton: false,
+        bucle: manejador.clone(),
     };
 
     // Vblank: el fotograma ya está en pantalla.
@@ -166,9 +251,20 @@ pub fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
     let entrada = LibinputInputBackend::new(libinput.clone());
     manejador.insert_source(entrada, |evento, _, st| {
         let (w, h) = st.tamaño;
+        let es_toque = matches!(
+            evento,
+            InputEvent::TouchDown { .. } | InputEvent::TouchMotion { .. } | InputEvent::TouchUp { .. } | InputEvent::TouchCancel { .. }
+        );
+        if es_toque {
+            if !st.pantalla.encendida() {
+                return; // con la pantalla apagada, la táctil no hace nada
+            }
+            st.ultima_actividad = Instant::now();
+        }
         match evento {
             InputEvent::TouchDown { event } => {
                 let id = i32::from(event.slot()).max(0) as u32;
+                st.dedo_en_pantalla = true;
                 st.escena.toque_inicio(id, event.x_transformed(w) as f32, event.y_transformed(h) as f32);
                 st.despertar();
             }
@@ -179,18 +275,22 @@ pub fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
             }
             InputEvent::TouchUp { event } => {
                 let id = i32::from(event.slot()).max(0) as u32;
+                st.dedo_en_pantalla = false;
                 st.escena.toque_fin(id);
                 st.despertar();
             }
             InputEvent::TouchCancel { .. } => {
+                st.dedo_en_pantalla = false;
                 st.escena.toque_cancelar();
                 st.despertar();
             }
             InputEvent::Keyboard { event } => {
-                // Botón de encendido: de momento, cerrar Brisa (volver a la consola).
-                if event.key_code().raw() == 116 + 8 && event.state() == KeyState::Pressed {
-                    info!("Botón de encendido: saliendo");
-                    std::process::exit(0);
+                // Corta: apagar/encender la pantalla. Larga: ventana de apagado.
+                if event.key_code().raw() == BOTON_ENCENDIDO {
+                    match event.state() {
+                        KeyState::Pressed => st.boton_pulsado(),
+                        KeyState::Released => st.boton_soltado(),
+                    }
                 }
             }
             _ => {}
@@ -233,8 +333,43 @@ pub fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
         TimeoutAction::ToDuration(hasta_minuto())
     })?;
 
+    // Apagar la pantalla tras un rato sin tocarla.
+    let limite = apagado_tras();
+    info!("La pantalla se apagará tras {} s sin uso", limite.as_secs());
+    manejador.insert_source(Timer::from_duration(Duration::from_secs(5)), move |_, _, st| {
+        if st.pantalla.encendida()
+            && !st.dedo_en_pantalla
+            && !st.escena.menu_abierto()
+            && st.ultima_actividad.elapsed() >= limite
+        {
+            st.apagar_pantalla();
+        }
+        TimeoutAction::ToDuration(Duration::from_secs(5))
+    })?;
+
     estado.pintar();
-    info!("Brisa en marcha. Pulsa el botón de encendido (o Ctrl+C) para salir.");
+    info!("Brisa en marcha. Botón de encendido: corto apaga la pantalla, largo abre el menú de apagado.");
     bucle.run(None, &mut estado, |_| {})?;
     Ok(())
+}
+
+/// Apagar o reiniciar con doas (el instalador permite solo estos dos comandos
+/// sin contraseña). Devuelve false si no se pudo lanzar.
+fn ejecutar_accion(accion: AccionSistema) -> bool {
+    let orden = match accion {
+        AccionSistema::Apagar => crate::instalar::ORDEN_APAGAR,
+        AccionSistema::Reiniciar => crate::instalar::ORDEN_REINICIAR,
+    };
+    info!("{accion:?}: doas -n {orden}");
+    match std::process::Command::new("doas").args(["-n", orden]).status() {
+        Ok(s) if s.success() => true,
+        Ok(s) => {
+            warn!("{orden} terminó con {s}. ¿Falta `doas brisa --instalar`?");
+            false
+        }
+        Err(e) => {
+            warn!("No se pudo ejecutar doas: {e}");
+            false
+        }
+    }
 }
