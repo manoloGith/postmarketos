@@ -4,6 +4,7 @@
 //! Instalar:          doas ./brisa --instalar   (arranque automático)
 //! Prueba en un PC:   brisa --captura carpeta [--tam 1080x1920] [--todas]
 
+mod arranque;
 mod captura;
 mod dibujo;
 mod drm;
@@ -31,7 +32,8 @@ fn main() {
             }
         }
         let todas = args.iter().any(|a| a == "--todas");
-        captura::ejecutar(std::path::Path::new(&dir), w, h, todas)
+        let con_arranque = args.iter().any(|a| a == "--arranque");
+        captura::ejecutar(std::path::Path::new(&dir), w, h, todas, con_arranque)
     } else if args.iter().any(|a| a == "--instalar") {
         instalar::instalar()
     } else if let Some(i) = args.iter().position(|a| a == "--sistema") {
@@ -42,7 +44,7 @@ fn main() {
         println!("brisa {}", env!("CARGO_PKG_VERSION"));
         Ok(())
     } else {
-        drm::ejecutar()
+        drm::ejecutar(args.iter().any(|a| a == "--arranque"))
     };
     if let Err(e) = resultado {
         eprintln!("Error: {e}");

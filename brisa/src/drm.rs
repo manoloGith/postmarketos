@@ -154,7 +154,7 @@ impl Estado {
     }
 }
 
-pub fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
+pub fn ejecutar(con_arranque: bool) -> Result<(), Box<dyn std::error::Error>> {
     let mut bucle: EventLoop<'static, Estado> = EventLoop::try_new()?;
     let manejador = bucle.handle();
 
@@ -207,7 +207,10 @@ pub fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
     let superficie = GbmBufferedSurface::new(superficie_drm, asignador, &[Fourcc::Xrgb8888, Fourcc::Argb8888], formatos)?;
 
     let mut renderer = renderer;
-    let escena = Escena::new(&mut renderer, w as i32, h as i32)?;
+    let mut escena = Escena::new(&mut renderer, w as i32, h as i32)?;
+    if con_arranque {
+        escena.con_arranque();
+    }
     info!("Escena lista. Memoria: {:.1} MB", crate::sistema::memoria_propia());
 
     let mut estado = Estado {
@@ -346,6 +349,25 @@ pub fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
         }
         TimeoutAction::ToDuration(Duration::from_secs(5))
     })?;
+
+    // Barra de carga: seguir el arranque de OpenRC hasta que termine.
+    if con_arranque {
+        let inicio = Instant::now();
+        manejador.insert_source(Timer::from_duration(Duration::from_millis(250)), move |_, _, st| {
+            let p = crate::arranque::progreso();
+            // Por si algún servicio se queda colgado: como mucho 90 s de logo.
+            let fin = p.terminado || inicio.elapsed() > Duration::from_secs(90);
+            st.escena.progreso_arranque(p.fraccion, fin);
+            st.ultima_actividad = Instant::now();
+            st.despertar();
+            if fin {
+                info!("Arranque terminado ({:.0} %)", p.fraccion * 100.0);
+                TimeoutAction::Drop
+            } else {
+                TimeoutAction::ToDuration(Duration::from_millis(250))
+            }
+        })?;
+    }
 
     estado.pintar();
     info!("Brisa en marcha. Botón de encendido: corto apaga la pantalla, largo abre el menú de apagado.");

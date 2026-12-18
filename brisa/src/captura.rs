@@ -19,12 +19,17 @@ enum Accion {
     Subir,
 }
 
-pub fn ejecutar(dir: &Path, ancho: i32, alto: i32, todas: bool) -> Result<(), Box<dyn std::error::Error>> {
+pub fn ejecutar(dir: &Path, ancho: i32, alto: i32, todas: bool, con_arranque: bool) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(dir)?;
     let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay)? };
     let contexto = EGLContext::new(&display)?;
     let mut r = unsafe { GlesRenderer::new(contexto)? };
     let mut escena = Escena::new(&mut r, ancho, alto)?;
+    // Con --arranque: logo y barra durante ~3 s (progreso simulado) antes del guion.
+    let desfase = if con_arranque { 3.6 } else { 0.0 };
+    if con_arranque {
+        escena.con_arranque();
+    }
     let e = ancho as f32 / 1080.0;
     let (w, h) = (ancho as f32, alto as f32);
 
@@ -58,14 +63,26 @@ pub fn ejecutar(dir: &Path, ancho: i32, alto: i32, todas: bool) -> Result<(), Bo
     guion.push((10.0, Accion::Subir));
 
     let fps = 30.0;
-    let total = 11.2;
-    let clave = [0.4, 2.2, 2.9, 3.4, 4.75, 4.95, 5.4, 6.6, 8.1, 9.1, 9.6, 10.25, 11.0];
+    for (t, _) in guion.iter_mut() {
+        *t += desfase;
+    }
+    let total = 11.2 + desfase;
+    let clave: Vec<f32> = if con_arranque {
+        vec![0.3, 1.2, 2.4, 3.2, 3.45, 3.7, 4.2, 5.6]
+    } else {
+        vec![0.4, 2.2, 2.9, 3.4, 4.75, 4.95, 5.4, 6.6, 8.1, 9.1, 9.6, 10.25, 11.0]
+    };
     let n = (total * fps) as usize;
     let mut idx_guion = 0;
     let tamaño = (ancho, alto).into();
     let todo = Rectangle::from_size(tamaño);
     for f in 0..n {
         let t = f as f32 / fps;
+        if con_arranque && t < desfase {
+            // Servicios que van arrancando a saltos, y fin a los 2,8 s
+            let p = ((t / 0.5).floor() * 0.5 / 2.8).min(1.0);
+            escena.progreso_arranque(p, t >= 2.8);
+        }
         while idx_guion < guion.len() && guion[idx_guion].0 <= t {
             match guion[idx_guion].1 {
                 Accion::MenuApagado => escena.abrir_menu_apagado(),

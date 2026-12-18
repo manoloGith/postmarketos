@@ -19,6 +19,12 @@ const SERVICIO: &str = "/etc/init.d/brisa";
 const CONFIG: &str = "/etc/conf.d/brisa";
 const DOAS: &str = "/etc/doas.d/brisa.conf";
 const UDEV: &str = "/etc/udev/rules.d/90-brisa-brillo.rules";
+const DEVICEINFO: &str = "/etc/deviceinfo";
+const INITTAB: &str = "/etc/inittab";
+const EXTLINUX: &str = "/boot/extlinux/extlinux.conf";
+/// Sin logo de postmarketOS, sin mensajes y la consola en tty2 (que no se ve).
+const CMDLINE_BRISA: &str = "pmos.nosplash quiet loglevel=1 vt.global_cursor_default=0 console=tty2";
+const MARCA: &str = "#brisa# ";
 const PAQUETES: &[&str] = &["libinput", "eudev", "libseat", "mesa-gbm", "mesa-egl", "mesa-gles", "mesa-dri-gallium"];
 
 type Resultado = Result<(), Box<dyn std::error::Error>>;
@@ -69,6 +75,7 @@ name="Brisa"
 description="Interfaz táctil Brisa"
 supervisor=supervise-daemon
 command="{BINARIO}"
+command_args="--arranque"
 command_user="${{BRISA_USUARIO:-{usuario}}}"
 output_log="/var/log/brisa.log"
 error_log="/var/log/brisa.log"
@@ -79,7 +86,7 @@ supervise_daemon_args="--env LIBSEAT_BACKEND=noop --env BRISA_TEXTO=${{BRISA_TEX
 
 depend() {{
 	need localmount
-	after udev eudev seatd networkmanager local
+	after udev udev-trigger udev-settle
 }}
 
 start_pre() {{
@@ -147,7 +154,10 @@ pub fn instalar() -> Resultado {
         0o600,
     )?;
 
-    println!("6/6 Arranque automático");
+    println!("6/7 Arranque sin logos ni textos");
+    arranque_silencioso(true)?;
+
+    println!("7/7 Arranque automático (lo antes posible, con el logo y la barra de carga)");
     if !Path::new(CONFIG).exists() {
         escribir(
             CONFIG,
@@ -160,10 +170,11 @@ pub fn instalar() -> Resultado {
         println!("  {CONFIG} ya existe: se conserva");
     }
     escribir(SERVICIO, &servicio(&usuario), 0o755)?;
-    ejecutar("rc-update", &["add", "brisa", "default"]);
+    ejecutar("rc-update", &["del", "brisa", "default"]); // instalaciones anteriores
+    ejecutar("rc-update", &["add", "brisa", "boot"]);
 
     println!("\nListo. Brisa arrancará sola al encender el móvil.");
-    println!("Para arrancarla ahora sin reiniciar:  doas rc-service brisa start");
+    println!("Reinicia el móvil para ver el arranque nuevo (o ya: doas rc-service brisa restart)");
     println!("Registro:                             /var/log/brisa.log");
     println!("Para quitarla:                        doas brisa --desinstalar");
     Ok(())
@@ -175,6 +186,10 @@ pub fn desinstalar() -> Resultado {
     }
     ejecutar("rc-service", &["brisa", "stop"]);
     ejecutar("rc-update", &["del", "brisa", "default"]);
+    ejecutar("rc-update", &["del", "brisa", "boot"]);
+    if let Err(e) = arranque_silencioso(false) {
+        println!("  (aviso) no se pudo restaurar el arranque: {e}");
+    }
     for f in [SERVICIO, DOAS, UDEV, CONFIG, BINARIO] {
         if fs::remove_file(f).is_ok() {
             println!("  borrado {f}");
@@ -208,4 +223,127 @@ pub fn sistema(accion: &str) -> Resultado {
         ejecutar("/sbin/reboot", &[])
     };
     if ok { Ok(()) } else { Err("el sistema no aceptó la orden".into()) }
+}
+
+/// Activa (o deshace) el arranque silencioso:
+/// - /etc/deviceinfo: parámetros del kernel (sin pbsplash, sin mensajes)
+/// - /etc/inittab: sin login en tty1 (la pantalla queda negra hasta Brisa)
+/// - mkinitfs: regenera /boot (extlinux.conf) con los parámetros nuevos
+fn arranque_silencioso(activar: bool) -> Resultado {
+    let actual = fs::read_to_string(DEVICEINFO).unwrap_or_default();
+    escribir(DEVICEINFO, &transformar_deviceinfo(&actual, activar), 0o644)?;
+
+
+    // inittab: login de tty1 fuera (o de vuelta)
+    let inittab = fs::read_to_string(INITTAB)?;
+    escribir(INITTAB, &transformar_inittab(&inittab, activar), 0o644)?;
+
+    ejecutar("kill", &["-HUP", "1"]); // busybox init relee inittab
+
+    // Regenerar el arranque y comprobarlo
+    if !ejecutar("mkinitfs", &[]) {
+        return Err("mkinitfs falló: el arranque no se ha cambiado".into());
+    }
+    let ext = fs::read_to_string(EXTLINUX).unwrap_or_default();
+    let ok = ext.contains("pmos.nosplash") == activar;
+    println!("  {EXTLINUX}: {}", if ok { "actualizado" } else { "¡NO se ha actualizado!" });
+    if !ok {
+        return Err("extlinux.conf no recoge los cambios".into());
+    }
+    Ok(())
+}
+
+fn valor_append(linea: &str) -> String {
+    linea
+        .split_once('=')
+        .map(|(_, v)| v.trim().trim_matches('"').to_string())
+        .unwrap_or_default()
+}
+
+fn transformar_deviceinfo(actual: &str, activar: bool) -> String {
+    // deviceinfo: quitar nuestras líneas y, si se activa, añadir la nuestra
+    let mut lineas: Vec<String> = Vec::new();
+    let mut previo = String::new();
+    for l in actual.lines() {
+        if l.ends_with(" # brisa") {
+            continue;
+        }
+        if let Some(original) = l.strip_prefix(MARCA) {
+            // Línea del usuario que comentamos al instalar: se recupera
+            if activar {
+                previo = valor_append(original);
+                lineas.push(l.to_string());
+            } else {
+                lineas.push(original.to_string());
+            }
+            continue;
+        }
+        if activar && l.trim_start().starts_with("deviceinfo_kernel_cmdline_append=") {
+            previo = valor_append(l);
+            lineas.push(format!("{MARCA}{l}"));
+            continue;
+        }
+        lineas.push(l.to_string());
+    }
+    if activar {
+        let mut valor = previo.trim().to_string();
+        for p in CMDLINE_BRISA.split_whitespace() {
+            if !valor.split_whitespace().any(|v| v == p) {
+                valor.push(' ');
+                valor.push_str(p);
+            }
+        }
+        lineas.push(format!("deviceinfo_kernel_cmdline_append=\" {}\" # brisa", valor.trim()));
+    }
+    lineas.join("\n") + "\n"
+}
+
+fn transformar_inittab(inittab: &str, activar: bool) -> String {
+    let nuevo: Vec<String> = inittab
+        .lines()
+        .map(|l| {
+            if activar && l.starts_with("tty1::") {
+                format!("{MARCA}{l}")
+            } else if !activar && l.starts_with(MARCA) {
+                l.trim_start_matches(MARCA).to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    nuevo.join("\n") + "\n"
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    const DI: &str = "# Override settings\n# deviceinfo_kernel_cmdline_append=\" PMOS_NOSPLASH\"\n";
+    const DI_USUARIO: &str = "x=1\ndeviceinfo_kernel_cmdline_append=\" foo=bar\"\n";
+    const TAB: &str = "::sysinit:/sbin/openrc sysinit\ntty1::respawn:/sbin/getty 38400 tty1\ntty2::respawn:/sbin/getty 38400 tty2\n";
+
+    #[test]
+    fn deviceinfo_ida_y_vuelta() {
+        let a = transformar_deviceinfo(DI, true);
+        assert!(a.contains("pmos.nosplash") && a.ends_with("# brisa\n"), "{a}");
+        assert_eq!(transformar_deviceinfo(&a, true), a, "reinstalar no duplica");
+        assert_eq!(transformar_deviceinfo(&a, false), DI);
+    }
+
+    #[test]
+    fn deviceinfo_respeta_lo_del_usuario() {
+        let a = transformar_deviceinfo(DI_USUARIO, true);
+        let nuestra = a.lines().find(|l| l.ends_with("# brisa")).unwrap();
+        assert!(nuestra.contains("foo=bar") && nuestra.contains("console=tty2"), "{a}");
+        assert_eq!(transformar_deviceinfo(&a, true), a);
+        assert_eq!(transformar_deviceinfo(&a, false), DI_USUARIO);
+    }
+
+    #[test]
+    fn inittab_ida_y_vuelta() {
+        let a = transformar_inittab(TAB, true);
+        assert!(a.contains("#brisa# tty1::") && a.contains("\ntty2::"), "{a}");
+        assert_eq!(transformar_inittab(&a, true), a);
+        assert_eq!(transformar_inittab(&a, false), TAB);
+    }
 }

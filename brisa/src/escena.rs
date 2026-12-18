@@ -98,6 +98,15 @@ struct MenuApagado {
     entregada: bool,
 }
 
+/// Pantalla de arranque: logo Gema y barra de progreso.
+struct Arranque {
+    barra: Muelle,
+    pedido_fin: bool,
+    terminado_en: Option<f32>,
+}
+
+static LOGO_SVG: &str = include_str!("../recursos/logo-gema.svg");
+
 // Medidas de la ventana en el diseño de 1080 px.
 const MENU_W: f32 = 840.0;
 const MENU_H: f32 = 600.0;
@@ -126,6 +135,9 @@ struct Texturas {
     app: Option<GlesTexture>,
     menu: Option<GlesTexture>,
     menu_aviso: Option<GlesTexture>,
+    logo: GlesTexture,
+    barra: GlesTexture,
+    barra_fondo: GlesTexture,
 }
 
 pub struct Escena {
@@ -145,6 +157,9 @@ pub struct Escena {
     pulsar: Muelle,
     menu: Option<MenuApagado>,
     menu_m: Muelle,
+    arranque: Option<Arranque>,
+    /// Momento en que empieza la entrada de los iconos.
+    t_intro: f32,
     sucio: bool,
 }
 
@@ -195,6 +210,16 @@ impl Escena {
             l
         };
         let pastilla_clara = subir(r, pastilla(color(255, 255, 255, 255)))?;
+        let lado_logo = (330.0 * e) as u32;
+        let logo = subir(r, dibujo::svg(LOGO_SVG, lado_logo, lado_logo))?;
+        let barra_img = |c| {
+            let mut l = Pixmap::new((300.0 * e) as u32, (10.0 * e).max(4.0) as u32).unwrap();
+            let (w, h) = (l.width() as f32, l.height() as f32);
+            dibujo::rellenar_redondeado(&mut l, 0.0, 0.0, w, h, h / 2.0, c);
+            l
+        };
+        let barra = subir(r, barra_img(color(255, 255, 255, 240)))?;
+        let barra_fondo = subir(r, barra_img(color(255, 255, 255, 56)))?;
         let pastilla_oscura = subir(r, pastilla(color(20, 20, 24, 255)))?;
 
         let mut esc = Escena {
@@ -216,6 +241,9 @@ impl Escena {
                 app: None,
                 menu: None,
                 menu_aviso: None,
+                logo,
+                barra,
+                barra_fondo,
             },
             t: 0.0,
             minuto: String::new(),
@@ -226,6 +254,8 @@ impl Escena {
             pulsar: Muelle::new(0.0, 600.0, 0.0),
             menu: None,
             menu_m: Muelle::new(0.0, 260.0, 0.18),
+            arranque: None,
+            t_intro: 0.0,
             sucio: true,
         };
         esc.preparar(r)?;
@@ -352,6 +382,29 @@ impl Escena {
         self.sucio = true;
     }
 
+    // ---------- pantalla de arranque ----------
+
+    /// Empezar con el logo y la barra de carga (al encender el móvil).
+    pub fn con_arranque(&mut self) {
+        self.arranque = Some(Arranque { barra: Muelle::new(0.0, 60.0, 0.0), pedido_fin: false, terminado_en: None });
+        self.t_intro = f32::MAX;
+    }
+
+
+    /// Progreso real (0–1) y si el sistema ya terminó de arrancar.
+    pub fn progreso_arranque(&mut self, fraccion: f32, terminado: bool) {
+        if let Some(a) = &mut self.arranque {
+            if terminado {
+                a.pedido_fin = true;
+                a.barra.ir_a(1.0);
+            } else if fraccion > a.barra.objetivo {
+                // La barra nunca retrocede y no llega al final hasta que termina.
+                a.barra.ir_a(fraccion.min(0.94));
+            }
+            self.sucio = true;
+        }
+    }
+
     // ---------- ventana de apagado ----------
 
     fn caja_menu(&self) -> Caja {
@@ -469,7 +522,19 @@ impl Escena {
             self.app_abierta = None; // la textura se suelta en preparar()
             vivo = true;
         }
-        let intro = self.t < 2.2;
+        if let Some(a) = &mut self.arranque {
+            vivo |= a.barra.avanzar(dt);
+            if a.pedido_fin && a.terminado_en.is_none() && a.barra.valor > 0.985 && self.t > 1.2 {
+                a.terminado_en = Some(self.t);
+                self.t_intro = self.t + 0.2;
+            }
+            match a.terminado_en {
+                Some(t0) if self.t - t0 > 0.9 => self.arranque = None,
+                Some(_) => vivo = true,
+                None => {}
+            }
+        }
+        let intro = (0.0..2.2).contains(&(self.t - self.t_intro));
         let s = std::mem::replace(&mut self.sucio, false);
         vivo || intro || s || self.toque.is_some()
     }
@@ -658,6 +723,35 @@ impl Escena {
         l
     }
 
+    /// Logo Gema centrado y, si se pide, la barra de carga (estilo macOS) debajo.
+    fn pintar_logo_y_barra(&self, frame: &mut GlesFrame<'_, '_>, barra: Option<f32>, alfa: f32, escala: f32) -> Result<(), GlesError> {
+        let todo = Rectangle::<i32, Physical>::from_size((self.ancho as i32, self.alto as i32).into());
+        let dibuja = |frame: &mut GlesFrame<'_, '_>, tex: &GlesTexture, src: (f32, f32), dst: Caja, a: f32| -> Result<(), GlesError> {
+            if a <= 0.003 || dst.w < 0.5 {
+                return Ok(());
+            }
+            let s = Rectangle::<f64, CoordBuffer>::new((src.0 as f64, 0.0).into(), (src.1 as f64, tex.size().h as f64).into());
+            let d = Rectangle::<i32, Physical>::new((dst.x.round() as i32, dst.y.round() as i32).into(), (dst.w.round().max(1.0) as i32, dst.h.round() as i32).into());
+            Frame::render_texture_from_to(frame, tex, s, d, &[todo], &[], Transform::Normal, a.min(1.0))
+        };
+        let lado = self.tex.logo.size().w as f32;
+        let cy = self.alto * 0.44;
+        let logo = Caja { x: (self.ancho - lado) / 2.0, y: cy - lado / 2.0, w: lado, h: lado }.escalar(escala, self.ancho / 2.0, cy);
+        dibuja(frame, &self.tex.logo, (0.0, lado), logo, alfa)?;
+        if let Some(p) = barra {
+            let (w, h) = (self.tex.barra.size().w as f32, self.tex.barra.size().h as f32);
+            let (x, y) = ((self.ancho - w) / 2.0, cy + 300.0 * self.e);
+            let a = alfa * alfa;
+            dibuja(frame, &self.tex.barra_fondo, (0.0, w), Caja { x, y, w, h }, a)?;
+            // Relleno: parte izquierda de la píldora + su extremo derecho redondeado
+            let lleno = (w * p).max(h);
+            let r = h / 2.0;
+            dibuja(frame, &self.tex.barra, (0.0, lleno - r), Caja { x, y, w: lleno - r, h }, a)?;
+            dibuja(frame, &self.tex.barra, (w - r, r), Caja { x: x + lleno - r, y, w: r, h }, a)?;
+        }
+        Ok(())
+    }
+
     // ---------- pintado por fotograma (solo composición de texturas) ----------
 
     pub fn dibujar(&self, frame: &mut GlesFrame<'_, '_>) -> Result<(), GlesError> {
@@ -686,14 +780,14 @@ impl Escena {
 
         // Widget
         if let Some(w) = &self.tex.widget {
-            let p = rebote((self.t - 0.1) / 1.0);
+            let p = rebote((self.t - self.t_intro - 0.1) / 1.0);
             let c = Caja { x: 72.0 * self.e, y: 180.0 * self.e, w: w.size().w as f32, h: w.size().h as f32 };
             let c = c.escalar(0.9 + 0.1 * p, c.x + c.w / 2.0, c.y + c.h / 2.0);
             pintar(frame, w, inicio(c), (p * 1.5).min(1.0))?;
         }
         // Dock
         let dock = Caja { x: 36.0 * self.e, y: self.alto - (1920.0 - 1629.0) * self.e, w: self.tex.dock.size().w as f32, h: self.tex.dock.size().h as f32 };
-        pintar(frame, &self.tex.dock, inicio(dock), ((self.t - 0.05) / 0.5).clamp(0.0, 1.0))?;
+        pintar(frame, &self.tex.dock, inicio(dock), ((self.t - self.t_intro - 0.05) / 0.5).clamp(0.0, 1.0))?;
 
         // Iconos con entrada escalonada y rebote
         for i in 0..APPS.len() {
@@ -702,7 +796,7 @@ impl Escena {
             }
             let c = self.caja_icono(i);
             let dist = ((c.x - 450.0 * self.e).powi(2) + (c.y - 960.0 * self.e).powi(2)).sqrt() / (1050.0 * self.e);
-            let p = rebote((self.t - 0.15 - dist * 0.35) / 1.0);
+            let p = rebote((self.t - self.t_intro - 0.15 - dist * 0.35) / 1.0);
             let mut s = 0.55 + 0.45 * p;
             if let Some(Toque { modo: ModoToque::Icono(k), .. }) = &self.toque {
                 if *k == i {
@@ -751,6 +845,14 @@ impl Escena {
         pintar(frame, pc, p, 1.0 - k)?;
         pintar(frame, &self.tex.pastilla_oscura, p, k)?;
 
+        // Pantalla de arranque
+        if let Some(a) = &self.arranque {
+            let k = a.terminado_en.map(|t0| ((self.t - t0) / 0.7).clamp(0.0, 1.0)).unwrap_or(0.0);
+            let k = k * k * (3.0 - 2.0 * k); // suavizado
+            frame.draw_solid(todo, &[todo], Color32F::new(0.0, 0.0, 0.0, 1.0 - k))?;
+            self.pintar_logo_y_barra(frame, Some(a.barra.valor.clamp(0.0, 1.0)), 1.0 - k, 1.0 + 0.12 * k)?;
+        }
+
         // Ventana de apagado
         if let Some(m) = &self.menu {
             let v = self.menu_m.valor.clamp(0.0, 1.0);
@@ -764,9 +866,11 @@ impl Escena {
             }
             if fin > 0.0 {
                 frame.draw_solid(todo, &[todo], Color32F::new(0.0, 0.0, 0.0, fin))?;
+                self.pintar_logo_y_barra(frame, None, fin, 1.0)?;
                 if let Some(a) = &self.tex.menu_aviso {
                     let (w, h) = (a.size().w as f32, a.size().h as f32);
-                    pintar(frame, a, Caja { x: (self.ancho - w) / 2.0, y: (self.alto - h) / 2.0, w, h }, fin)?;
+                    let y = self.alto * 0.44 + 300.0 * self.e - h / 2.0;
+                    pintar(frame, a, Caja { x: (self.ancho - w) / 2.0, y, w, h }, fin)?;
                 }
             }
         }
