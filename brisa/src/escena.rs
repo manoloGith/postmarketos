@@ -46,9 +46,9 @@ const EN_CUADRICULA: usize = 12;
 /// Los textos del diseño se ven pequeños a 401 ppi: se agrandan un 35 %.
 const TEXTO_BASE: f32 = 1.35;
 
-/// Ajuste extra sin recompilar: BRISA_TEXTO=1.2 (entre 0.7 y 2.0).
+/// Ajuste extra sin recompilar: BRISA_TEXTO=1.0 (entre 0.7 y 2.0; por defecto 1.2).
 fn factor_texto() -> f32 {
-    std::env::var("BRISA_TEXTO").ok().and_then(|v| v.replace(',', ".").parse::<f32>().ok()).unwrap_or(1.0).clamp(0.7, 2.0)
+    std::env::var("BRISA_TEXTO").ok().and_then(|v| v.replace(',', ".").parse::<f32>().ok()).unwrap_or(1.2).clamp(0.7, 2.0)
 }
 
 #[derive(Clone, Copy)]
@@ -390,21 +390,25 @@ impl Escena {
         let f = &self.fuentes;
         f.escribir(&mut l, &ahora.format("%H:%M").to_string(), 54.0 * e, 58.0 * e, 33.0 * e, Peso::Seminegrita, c, Alineacion::Izquierda);
         let col = |a: u8| color(c[0], c[1], c[2], a);
+        let t = e; // tamaño de los textos
+        let e = self.e * TEXTO_BASE; // iconos: tamaño fijo
         // Batería
         let bat = sistema::bateria();
-        let (bx, by, bw, bh) = (self.ancho - 54.0 * e - 66.0 * e, 28.0 * e, 60.0 * e, 30.0 * e);
+        let centro = 46.0 * t; // centro vertical de los textos de la barra
+        let (bx, bw, bh) = (self.ancho - 54.0 * t - 66.0 * e, 60.0 * e, 30.0 * e);
+        let by = centro - bh / 2.0;
         dibujo::borde_redondeado(&mut l, bx, by, bw, bh, 9.0 * e, 3.0 * e, col(150));
         let p = bat.porcentaje.unwrap_or(50) as f32 / 100.0;
         let relleno = if bat.porcentaje.is_some_and(|v| v <= 15) { color(255, 69, 58, 255) } else if bat.cargando { color(48, 209, 88, 255) } else { col(255) };
         dibujo::rellenar_redondeado(&mut l, bx + 5.0 * e, by + 5.0 * e, (bw - 10.0 * e) * p, bh - 10.0 * e, 5.0 * e, relleno);
         dibujo::rellenar_redondeado(&mut l, bx + bw + 3.0 * e, by + 9.0 * e, 4.5 * e, 12.0 * e, 2.0 * e, col(150));
         if let Some(v) = bat.porcentaje {
-            f.escribir(&mut l, &format!("{v} %"), bx - 14.0 * e, 55.0 * e, 26.0 * e, Peso::Media, c, Alineacion::Derecha);
+            f.escribir(&mut l, &format!("{v} %"), bx - 14.0 * e, 55.0 * t, 26.0 * t, Peso::Media, c, Alineacion::Derecha);
         }
         // Wi-Fi: tres arcos, rellenos según la calidad
         if let Some(q) = sistema::wifi() {
             let nivel = if q > 45.0 { 3 } else if q > 25.0 { 2 } else { 1 };
-            let cx = bx - 150.0 * e;
+            let cx = bx - 14.0 * e - f.medir("100 %", 26.0 * t, Peso::Media) - 60.0 * e;
             let svg = format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 19"><g fill="none" stroke-width="2.6" stroke-linecap="round"><path d="M2 7a15 15 0 0 1 20 0" stroke="rgb({r},{g},{b})" stroke-opacity="{a3}"/><path d="M5.5 10.5a10 10 0 0 1 13 0" stroke="rgb({r},{g},{b})" stroke-opacity="{a2}"/></g><circle cx="12" cy="15.5" r="2.2" fill="rgb({r},{g},{b})"/></svg>"##,
                 r = c[0], g = c[1], b = c[2],
@@ -412,7 +416,7 @@ impl Escena {
                 a2 = if nivel >= 2 { 1.0 } else { 0.35 },
             );
             let icono = dibujo::svg(&svg, (42.0 * e) as u32, (33.0 * e) as u32);
-            l.draw_pixmap((cx) as i32, (27.0 * e) as i32, icono.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            l.draw_pixmap((cx) as i32, (centro - 16.5 * e) as i32, icono.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
         }
         l
     }
