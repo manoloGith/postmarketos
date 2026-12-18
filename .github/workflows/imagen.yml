@@ -60,6 +60,72 @@ jobs:
           fi
           pmbootstrap --details-to-stdout -y install --password "$PW" --add openssh-server
 
+      - name: Personalizar la imagen (Wi-Fi, brillo, IP en pantalla)
+        env:
+          WIFI_SSID: ${{ secrets.WIFI_SSID }}
+          WIFI_PSK: ${{ secrets.WIFI_PSK }}
+          REPO_PRIVADO: ${{ github.event.repository.private }}
+        run: |
+          IMG="$(pmbootstrap config work)/chroot_native/home/pmos/rootfs/$DEVICE.img"
+          pmbootstrap -q shutdown || true
+          LOOP="$(sudo losetup -fP --show "$IMG")"
+          sudo partprobe "$LOOP" || true
+          sleep 1
+          lsblk -o NAME,SIZE,FSTYPE,LABEL "$LOOP"
+          ROOTPART=""
+          for p in "${LOOP}"p*; do
+            L="$(sudo blkid -s LABEL -o value "$p" || true)"
+            case "$L" in *root*) ROOTPART="$p";; esac
+          done
+          [ -n "$ROOTPART" ] || ROOTPART="${LOOP}p2"
+          echo "Particion raiz: $ROOTPART"
+          M=/tmp/raiz
+          sudo mkdir -p $M
+          sudo mount "$ROOTPART" $M
+
+          # Brillo al 70 % y la IP del Wi-Fi en la pantalla (servicio local de OpenRC)
+          sudo mkdir -p $M/etc/local.d
+          sudo tee $M/etc/local.d/50-brillo-e-ip.start > /dev/null <<'EOS'
+          #!/bin/sh
+          for b in /sys/class/backlight/*; do
+            [ -f "$b/max_brightness" ] || continue
+            m=$(cat "$b/max_brightness"); echo $(( m * 70 / 100 )) > "$b/brightness"
+          done
+          (
+            i=0
+            while [ $i -lt 120 ]; do
+              ip4=$(ip -4 -o addr show 2>/dev/null | awk '$2 ~ /^wl/ {print $4}' | cut -d/ -f1 | head -n1)
+              if [ -n "$ip4" ]; then
+                msg="IP Wi-Fi: $ip4   ->   ssh user@$ip4"
+                echo "$msg" > /etc/issue.d-ip 2>/dev/null
+                { printf '\n\n*** %s ***\n\n' "$msg"; } > /dev/tty1
+                break
+              fi
+              i=$((i+2)); sleep 2
+            done
+          ) &
+          EOS
+          sudo chmod 755 $M/etc/local.d/50-brillo-e-ip.start
+          sudo ln -sf /etc/init.d/local $M/etc/runlevels/default/local
+
+          # Wi-Fi: solo si hay secretos y el repositorio es privado
+          if [ -n "$WIFI_SSID" ] && [ -n "$WIFI_PSK" ]; then
+            if [ "$REPO_PRIVADO" != "true" ]; then
+              sudo umount $M; sudo losetup -d "$LOOP"
+              echo "::error::El repositorio es publico: no meto la clave del Wi-Fi en un artefacto descargable. Hazlo privado y vuelve a lanzarlo."
+              exit 1
+            fi
+            sudo mkdir -p $M/etc/NetworkManager/system-connections
+            F=$M/etc/NetworkManager/system-connections/wifi-casa.nmconnection
+            printf '[connection]\nid=wifi-casa\ntype=wifi\nautoconnect=true\n\n[wifi]\nmode=infrastructure\nssid=%s\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n' "$WIFI_SSID" "$WIFI_PSK" | sudo tee "$F" > /dev/null
+            sudo chown root:root "$F"; sudo chmod 600 "$F"
+            echo "Wi-Fi configurado (SSID oculto en el log)."
+          else
+            echo "::warning::Sin secretos WIFI_SSID/WIFI_PSK: la imagen no se conectara sola al Wi-Fi."
+          fi
+          ls -la $M/etc/runlevels/default/ | grep -iE "local|networkmanager|sshd|wpa" || true
+          sync; sudo umount $M; sudo losetup -d "$LOOP"
+
       - name: Exportar y preparar archivos
         run: |
           pmbootstrap export /tmp/export
