@@ -1,0 +1,47 @@
+# Brisa
+
+Interfaz táctil ligera, escrita en Rust con [Smithay](https://github.com/Smithay/smithay), para el OnePlus One con Nura (postmarketOS) v25.12.
+
+**Fase 1:** pantalla de inicio con iconos y widget de reloj, dock, barra de estado (hora, Wi-Fi, batería), apps que se abren desde su icono y gesto de deslizar desde abajo para volver al inicio, todo con animaciones de muelle. La app **Ajustes** muestra datos reales del sistema, incluida la RAM que usa Brisa.
+
+## Ahorro de memoria
+
+- Todo se pinta una vez en CPU, se sube a la GPU como textura y el búfer de CPU se libera.
+- El fondo se guarda a 1/4 de resolución y la GPU lo escala.
+- La pantalla de una app solo existe mientras está abierta.
+- En reposo no se pinta nada (0 % de CPU); solo se redibuja con un toque, una animación o el cambio de minuto.
+- Las fuentes se leen directamente del binario, sin copiarlas a RAM.
+
+## Probar en el móvil
+
+Una sola vez:
+
+```sh
+doas apk add libinput eudev libseat mesa-gbm mesa-egl mesa-gles mesa-dri-gallium
+doas addgroup user video; doas addgroup user input
+# cerrar la sesión SSH y volver a entrar para que se apliquen los grupos
+```
+
+Copiar el binario desde el PC y lanzarlo:
+
+```sh
+scp brisa user@IP_DEL_MOVIL:
+ssh user@IP_DEL_MOVIL
+chmod +x brisa
+LIBSEAT_BACKEND=noop ./brisa
+```
+
+Para salir: botón de encendido o Ctrl+C en la sesión SSH.
+
+## Probar en un PC sin pantalla
+
+```sh
+cargo run -- --captura capturas            # fotogramas clave en PNG
+cargo run -- --captura video --todas       # todos los fotogramas (30 fps)
+```
+
+Usa EGL «surfaceless» con el render por software de Mesa y un guion de toques simulados.
+
+## Licencias
+
+Código: GPL-3.0-or-later. Fuente Inter: SIL Open Font License 1.1 (`recursos/OFL.txt`).

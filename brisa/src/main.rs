@@ -1,0 +1,42 @@
+//! Brisa: interfaz táctil ligera para el OnePlus One con Nura (postmarketOS).
+//!
+//! Uso en el móvil:   LIBSEAT_BACKEND=noop brisa
+//! Prueba en un PC:   brisa --captura carpeta [--tam 1080x1920] [--todas]
+
+mod captura;
+mod dibujo;
+mod drm;
+mod escena;
+mod muelle;
+mod sistema;
+
+use tracing_subscriber::EnvFilter;
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("brisa=info,smithay=warn")))
+        .init();
+
+    let args: Vec<String> = std::env::args().collect();
+    let resultado = if let Some(i) = args.iter().position(|a| a == "--captura") {
+        let dir = args.get(i + 1).cloned().unwrap_or_else(|| "capturas".into());
+        let (mut w, mut h) = (1080, 1920);
+        if let Some(j) = args.iter().position(|a| a == "--tam") {
+            if let Some((a, b)) = args.get(j + 1).and_then(|s| s.split_once('x')) {
+                w = a.parse().unwrap_or(w);
+                h = b.parse().unwrap_or(h);
+            }
+        }
+        let todas = args.iter().any(|a| a == "--todas");
+        captura::ejecutar(std::path::Path::new(&dir), w, h, todas)
+    } else if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("brisa {}", env!("CARGO_PKG_VERSION"));
+        Ok(())
+    } else {
+        drm::ejecutar()
+    };
+    if let Err(e) = resultado {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
+}

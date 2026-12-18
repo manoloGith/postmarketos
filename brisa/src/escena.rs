@@ -1,0 +1,569 @@
+//! La interfaz: pantalla de inicio, dock, barra de estado y apps que se abren
+//! desde su icono y se cierran deslizando desde abajo.
+//!
+//! Memoria: todo se pinta una vez en CPU, se sube a la GPU como textura y el
+//! búfer de CPU se suelta. Por fotograma solo se componen texturas.
+
+use smithay::backend::allocator::Fourcc;
+use smithay::backend::renderer::gles::{GlesError, GlesFrame, GlesRenderer, GlesTexture};
+use smithay::backend::renderer::{Color32F, Frame, ImportMem, Texture};
+use smithay::utils::{Buffer as CoordBuffer, Physical, Rectangle, Transform};
+use tiny_skia::Pixmap;
+
+use crate::dibujo::{self, color, Alineacion, Fuentes, Peso};
+use crate::muelle::{rebote, Muelle};
+use crate::sistema;
+
+/// Diseño pensado para 1080×1920; se escala a la pantalla real.
+const ANCHO_DISEÑO: f32 = 1080.0;
+
+struct App {
+    clave: &'static str,
+    nombre: &'static str,
+    fondo: (&'static str, &'static str),
+    glifo: &'static str,
+}
+
+const APPS: [App; 16] = [
+    App { clave: "notas", nombre: "Notas", fondo: ("#ffe27a", "#f5b400"), glifo: r##"<rect x="5" y="4" width="14" height="16" rx="2" fill="#fff"/><path d="M8 9h8M8 12.5h8M8 16h5" stroke="#d59a00" stroke-width="1.6" stroke-linecap="round"/>"## },
+    App { clave: "fotos", nombre: "Fotos", fondo: ("#ffffff", "#e9e9ef"), glifo: r##"<g opacity=".9"><circle cx="12" cy="7.5" r="3.4" fill="#ff9f0a"/><circle cx="16.5" cy="12" r="3.4" fill="#30d158"/><circle cx="12" cy="16.5" r="3.4" fill="#0a84ff"/><circle cx="7.5" cy="12" r="3.4" fill="#ff375f"/></g>"## },
+    App { clave: "musica", nombre: "Música", fondo: ("#ff6b8a", "#e5254f"), glifo: r##"<path d="M10 17V6l9-2v11" fill="none" stroke="#fff" stroke-width="2"/><circle cx="8" cy="17" r="2.6" fill="#fff"/><circle cx="17" cy="15" r="2.6" fill="#fff"/>"## },
+    App { clave: "reloj", nombre: "Reloj", fondo: ("#3a3a44", "#111111"), glifo: r##"<circle cx="12" cy="12" r="8.5" fill="#fff"/><path d="M12 6.5V12l3.5 2" stroke="#111" stroke-width="1.8" fill="none" stroke-linecap="round"/>"## },
+    App { clave: "tiempo", nombre: "Tiempo", fondo: ("#4fb3ff", "#1a6fe0"), glifo: r##"<circle cx="10" cy="9" r="4" fill="#ffd25a"/><path d="M8 19h9a3.5 3.5 0 0 0 0-7 4.5 4.5 0 0 0-8.6 1.5A2.8 2.8 0 0 0 8 19z" fill="#fff"/>"## },
+    App { clave: "mapas", nombre: "Mapas", fondo: ("#8be38f", "#3cb371"), glifo: r##"<path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z" fill="#e9fbe9"/><path d="M12 6a3.5 3.5 0 0 1 3.5 3.5c0 2.6-3.5 6-3.5 6s-3.5-3.4-3.5-6A3.5 3.5 0 0 1 12 6z" fill="#ff3b30"/><circle cx="12" cy="9.5" r="1.3" fill="#fff"/>"## },
+    App { clave: "calendario", nombre: "Calendario", fondo: ("#ffffff", "#f0f0f4"), glifo: "" },
+    App { clave: "ajustes", nombre: "Ajustes", fondo: ("#a5a5b0", "#6c6c78"), glifo: r##"<circle cx="12" cy="12" r="7" fill="none" stroke="#fff" stroke-width="3.6" stroke-dasharray="2.6 2.1"/><circle cx="12" cy="12" r="5.2" fill="#fff"/><circle cx="12" cy="12" r="2.2" fill="#7c7c88"/>"## },
+    App { clave: "terminal", nombre: "Terminal", fondo: ("#2b2b33", "#0c0c10"), glifo: r##"<path d="M6 8l4 4-4 4" stroke="#5ef08a" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 16h6" stroke="#fff" stroke-width="2" stroke-linecap="round"/>"## },
+    App { clave: "archivos", nombre: "Archivos", fondo: ("#5ac8fa", "#1e88e5"), glifo: r##"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="#fff"/>"## },
+    App { clave: "correo", nombre: "Correo", fondo: ("#6ac4ff", "#1677ff"), glifo: r##"<rect x="3" y="6" width="18" height="12" rx="2.5" fill="#fff"/><path d="M4 7.5l8 6 8-6" stroke="#1677ff" stroke-width="1.6" fill="none"/>"## },
+    App { clave: "calculadora", nombre: "Calculadora", fondo: ("#4a4a52", "#1c1c22"), glifo: r##"<g fill="#fff"><circle cx="7" cy="7" r="1.8"/><circle cx="12" cy="7" r="1.8"/><circle cx="7" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="7" cy="17" r="1.8"/><circle cx="12" cy="17" r="1.8"/></g><g fill="#ff9f0a"><circle cx="17" cy="7" r="1.8"/><circle cx="17" cy="12" r="1.8"/><circle cx="17" cy="17" r="1.8"/></g>"## },
+    App { clave: "telefono", nombre: "Teléfono", fondo: ("#5ef08a", "#18b04a"), glifo: r##"<path d="M6.6 3.5l2.6.3 1.3 4-1.9 1.6a11 11 0 0 0 6 6l1.6-1.9 4 1.3.3 2.6c0 1.4-1.3 2.6-2.8 2.4C10.3 19.1 4.9 13.7 4.2 6.3 4 4.8 5.2 3.5 6.6 3.5z" fill="#fff"/>"## },
+    App { clave: "mensajes", nombre: "Mensajes", fondo: ("#5ef08a", "#18b04a"), glifo: r##"<path d="M12 4C7 4 3 7.4 3 11.5c0 2.3 1.3 4.4 3.3 5.8L5.7 20.5l3.6-1.9c.8.2 1.7.3 2.7.3 5 0 9-3.4 9-7.5S17 4 12 4z" fill="#fff"/>"## },
+    App { clave: "navegador", nombre: "Navegador", fondo: ("#ffffff", "#e9eef7"), glifo: r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#1677ff" stroke-width="1.6"/><path d="M15.5 8.5l-2 5-5 2 2-5z" fill="#ff3b30"/><circle cx="12" cy="12" r="1" fill="#fff"/>"## },
+    App { clave: "camara", nombre: "Cámara", fondo: ("#d7d7de", "#9c9ca8"), glifo: r##"<rect x="3" y="7" width="18" height="12" rx="3" fill="#2b2b33"/><path d="M8.5 7l1.5-2.5h4L15.5 7z" fill="#2b2b33"/><circle cx="12" cy="13" r="3.6" fill="#9c9ca8"/><circle cx="12" cy="13" r="2" fill="#2b2b33"/>"## },
+];
+const EN_CUADRICULA: usize = 12;
+
+#[derive(Clone, Copy)]
+struct Caja {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl Caja {
+    fn contiene(&self, px: f32, py: f32) -> bool {
+        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+    }
+    fn lerp(a: Caja, b: Caja, p: f32) -> Caja {
+        Caja {
+            x: a.x + (b.x - a.x) * p,
+            y: a.y + (b.y - a.y) * p,
+            w: a.w + (b.w - a.w) * p,
+            h: a.h + (b.h - a.h) * p,
+        }
+    }
+    /// Escala respecto a un punto.
+    fn escalar(self, s: f32, cx: f32, cy: f32) -> Caja {
+        Caja { x: cx + (self.x - cx) * s, y: cy + (self.y - cy) * s, w: self.w * s, h: self.h * s }
+    }
+}
+
+enum ModoToque {
+    Nada,
+    Icono(usize),
+    CerrarApp,
+}
+
+struct Toque {
+    id: u32,
+    x0: f32,
+    y0: f32,
+    t0: f32,
+    x: f32,
+    y: f32,
+    modo: ModoToque,
+    muestras: Vec<(f32, f32)>, // (t, y) recientes para calcular la velocidad
+}
+
+struct Texturas {
+    fondo: GlesTexture,
+    iconos: Vec<GlesTexture>,
+    etiquetas: Vec<GlesTexture>,
+    dock: GlesTexture,
+    pastilla_clara: GlesTexture,
+    pastilla_oscura: GlesTexture,
+    barra_clara: Option<GlesTexture>,
+    barra_oscura: Option<GlesTexture>,
+    widget: Option<GlesTexture>,
+    app: Option<GlesTexture>,
+}
+
+pub struct Escena {
+    ancho: f32,
+    alto: f32,
+    e: f32,
+    fuentes: Fuentes,
+    tex: Texturas,
+    t: f32,
+    minuto: String,
+    toque: Option<Toque>,
+    app_abierta: Option<usize>,
+    abrir: Muelle,
+    arrastre: Muelle,
+    pulsar: Muelle,
+    sucio: bool,
+}
+
+fn subir(r: &mut GlesRenderer, l: Pixmap) -> Result<GlesTexture, GlesError> {
+    let (w, h) = (l.width() as i32, l.height() as i32);
+    // tiny-skia guarda RGBA premultiplicado: en memoria es ABGR8888 (little endian).
+    let t = r.import_memory(l.data(), Fourcc::Abgr8888, (w, h).into(), false)?;
+    drop(l); // el búfer de CPU se libera aquí
+    Ok(t)
+}
+
+impl Escena {
+    pub fn new(r: &mut GlesRenderer, ancho: i32, alto: i32) -> Result<Self, GlesError> {
+        let (ancho, alto) = (ancho as f32, alto as f32);
+        let e = ancho / ANCHO_DISEÑO;
+        let fuentes = Fuentes::new();
+
+        // Fondo a 1/4 de resolución (lo escala la GPU).
+        let fondo = subir(r, dibujo::fondo((ancho / 4.0) as u32, (alto / 4.0) as u32))?;
+
+        let lado = (180.0 * e).round() as u32;
+        let mut iconos = Vec::new();
+        let mut etiquetas = Vec::new();
+        for (i, app) in APPS.iter().enumerate() {
+            iconos.push(subir(r, Self::pintar_icono(&fuentes, app, lado))?);
+            if i < EN_CUADRICULA {
+                let (w, h) = ((250.0 * e) as u32, (48.0 * e) as u32);
+                let mut l = Pixmap::new(w, h).unwrap();
+                let c = w as f32 / 2.0;
+                let tam = 28.0 * e;
+                fuentes.escribir(&mut l, app.nombre, c, 36.0 * e + 2.0 * e, tam, Peso::Media, [0, 0, 0, 90], Alineacion::Centro);
+                fuentes.escribir(&mut l, app.nombre, c, 36.0 * e, tam, Peso::Media, [255, 255, 255, 255], Alineacion::Centro);
+                etiquetas.push(subir(r, l)?);
+            }
+        }
+
+        let mut dock = Pixmap::new((1008.0 * e) as u32, (225.0 * e) as u32).unwrap();
+        let (dw, dh) = (dock.width() as f32, dock.height() as f32);
+        dibujo::rellenar_redondeado(&mut dock, 0.0, 0.0, dw, dh, 66.0 * e, color(255, 255, 255, 44));
+        dibujo::borde_redondeado(&mut dock, 1.0, 1.0, dw - 2.0, dh - 2.0, 65.0 * e, 1.5, color(255, 255, 255, 52));
+        let dock = subir(r, dock)?;
+
+        let pastilla = |c| {
+            let mut l = Pixmap::new((240.0 * e) as u32, (12.0 * e).max(4.0) as u32).unwrap();
+            let (w, h) = (l.width() as f32, l.height() as f32);
+            dibujo::rellenar_redondeado(&mut l, 0.0, 0.0, w, h, h / 2.0, c);
+            l
+        };
+        let pastilla_clara = subir(r, pastilla(color(255, 255, 255, 255)))?;
+        let pastilla_oscura = subir(r, pastilla(color(20, 20, 24, 255)))?;
+
+        let mut esc = Escena {
+            ancho,
+            alto,
+            e,
+            fuentes,
+            tex: Texturas {
+                fondo,
+                iconos,
+                etiquetas,
+                dock,
+                pastilla_clara,
+                pastilla_oscura,
+                barra_clara: None,
+                barra_oscura: None,
+                widget: None,
+                app: None,
+            },
+            t: 0.0,
+            minuto: String::new(),
+            toque: None,
+            app_abierta: None,
+            abrir: Muelle::new(0.0, 170.0, 0.12),
+            arrastre: Muelle::new(0.0, 260.0, 0.0),
+            pulsar: Muelle::new(0.0, 600.0, 0.0),
+            sucio: true,
+        };
+        esc.preparar(r)?;
+        Ok(esc)
+    }
+
+    fn pintar_icono(fuentes: &Fuentes, app: &App, lado: u32) -> Pixmap {
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0.3" y1="0" x2="0.7" y2="1"><stop offset="0" stop-color="{}"/><stop offset="1" stop-color="{}"/></linearGradient></defs><rect width="120" height="120" rx="30" fill="url(#g)"/><g transform="translate(28 28) scale(2.6667)">{}</g></svg>"##,
+            app.fondo.0, app.fondo.1, app.glifo
+        );
+        let mut l = dibujo::svg(&svg, lado, lado);
+        if app.clave == "calendario" {
+            let s = lado as f32;
+            let hoy = chrono::Local::now();
+            let dia = sistema::fecha_larga(&hoy);
+            let abrev: String = dia.chars().take(3).collect::<String>().to_uppercase();
+            fuentes.escribir(&mut l, &abrev, s / 2.0, s * 0.33, s * 0.16, Peso::Seminegrita, [255, 59, 48, 255], Alineacion::Centro);
+            fuentes.escribir(&mut l, &chrono::Datelike::day(&hoy).to_string(), s / 2.0, s * 0.78, s * 0.42, Peso::Ligera, [17, 17, 17, 255], Alineacion::Centro);
+        }
+        l
+    }
+
+    // ---------- geometría ----------
+
+    fn caja_icono(&self, i: usize) -> Caja {
+        let e = self.e;
+        let lado = 180.0 * e;
+        if i < EN_CUADRICULA {
+            let (c, f) = ((i % 4) as f32, (i / 4) as f32);
+            Caja { x: (72.0 + c * 252.0) * e, y: (510.0 + f * 285.0) * e, w: lado, h: lado }
+        } else {
+            let c = (i - EN_CUADRICULA) as f32;
+            Caja { x: (72.0 + c * 252.0) * e, y: self.alto - (1920.0 - 1651.0) * e, w: lado, h: lado }
+        }
+    }
+
+    fn caja_app(&self) -> Caja {
+        let i = self.app_abierta.unwrap_or(0);
+        let icono = self.caja_icono(i);
+        let llena = Caja { x: 0.0, y: 0.0, w: self.ancho, h: self.alto };
+        let a = self.arrastre.valor.clamp(0.0, 1.2);
+        let arrastrada = llena.escalar(1.0 - 0.42 * a, self.ancho / 2.0, self.alto * 0.62);
+        let arrastrada = Caja { y: arrastrada.y - 0.10 * self.alto * a, ..arrastrada };
+        Caja::lerp(icono, arrastrada, self.abrir.valor.max(0.0))
+    }
+
+    // ---------- entrada táctil ----------
+
+    pub fn toque_inicio(&mut self, id: u32, x: f32, y: f32) {
+        if self.toque.is_some() {
+            return; // de momento, un solo dedo
+        }
+        let modo = if self.app_abierta.is_some() {
+            if y > self.alto - 130.0 * self.e && self.abrir.objetivo > 0.5 {
+                ModoToque::CerrarApp
+            } else {
+                ModoToque::Nada
+            }
+        } else if let Some(i) = (0..APPS.len()).find(|&i| self.caja_icono(i).contiene(x, y)) {
+            self.pulsar.ir_a(1.0);
+            ModoToque::Icono(i)
+        } else {
+            ModoToque::Nada
+        };
+        self.toque = Some(Toque { id, x0: x, y0: y, t0: self.t, x, y, modo, muestras: vec![(self.t, y)] });
+        self.sucio = true;
+    }
+
+    pub fn toque_mover(&mut self, id: u32, x: f32, y: f32) {
+        let alto = self.alto;
+        let t = self.t;
+        let Some(toque) = self.toque.as_mut().filter(|tq| tq.id == id) else { return };
+        toque.x = x;
+        toque.y = y;
+        toque.muestras.push((t, y));
+        toque.muestras.retain(|(ts, _)| t - *ts < 0.08);
+        let (dx, dy) = (x - toque.x0, y - toque.y0);
+        match toque.modo {
+            ModoToque::Icono(_) if dx.hypot(dy) > 30.0 * self.e => {
+                toque.modo = ModoToque::Nada;
+                self.pulsar.ir_a(0.0);
+            }
+            ModoToque::CerrarApp => {
+                let a = ((toque.y0 - y) / (alto * 0.45)).max(0.0);
+                let a = if a > 1.0 { 1.0 + (a - 1.0) * 0.25 } else { a }; // resistencia al final
+                self.arrastre.fijar(a, 0.0);
+            }
+            _ => {}
+        }
+        self.sucio = true;
+    }
+
+    pub fn toque_fin(&mut self, id: u32) {
+        let Some(toque) = self.toque.take() else { return };
+        if toque.id != id {
+            self.toque = Some(toque);
+            return;
+        }
+        self.pulsar.ir_a(0.0);
+        match toque.modo {
+            ModoToque::Icono(i) => {
+                if self.caja_icono(i).contiene(toque.x, toque.y) && self.t - toque.t0 < 0.8 {
+                    self.abrir_app(i);
+                }
+            }
+            ModoToque::CerrarApp => {
+                // Velocidad hacia arriba en "pantallas por segundo".
+                let v = match (toque.muestras.first(), toque.muestras.last()) {
+                    (Some(a), Some(b)) if b.0 > a.0 => (a.1 - b.1) / (b.0 - a.0) / self.alto,
+                    _ => 0.0,
+                };
+                if self.arrastre.valor > 0.22 || v > 0.9 {
+                    self.cerrar_app();
+                } else {
+                    self.arrastre.ir_a(0.0);
+                }
+            }
+            ModoToque::Nada => {}
+        }
+        self.sucio = true;
+    }
+
+    pub fn toque_cancelar(&mut self) {
+        if let Some(t) = self.toque.as_ref() {
+            let id = t.id;
+            self.toque.as_mut().unwrap().modo = ModoToque::Nada;
+            self.toque_fin(id);
+        }
+        self.arrastre.ir_a(0.0);
+    }
+
+    fn abrir_app(&mut self, i: usize) {
+        self.app_abierta = Some(i);
+        self.arrastre.fijar(0.0, 0.0);
+        self.abrir.fijar(0.0, 0.0);
+        self.abrir.ir_a(1.0);
+        self.tex.app = None; // se pinta en preparar()
+    }
+
+    fn cerrar_app(&mut self) {
+        self.abrir.ir_a(0.0);
+        self.arrastre.ir_a(0.0);
+    }
+
+    // ---------- tiempo ----------
+
+    /// Avanza `dt` segundos. Devuelve true si hay que seguir pintando.
+    pub fn avanzar(&mut self, dt: f32) -> bool {
+        self.t += dt;
+        let mut vivo = false;
+        vivo |= self.abrir.avanzar(dt);
+        vivo |= self.arrastre.avanzar(dt);
+        vivo |= self.pulsar.avanzar(dt);
+        if self.app_abierta.is_some() && self.abrir.objetivo == 0.0 && self.abrir.en_reposo() {
+            self.app_abierta = None; // la textura se suelta en preparar()
+            vivo = true;
+        }
+        let intro = self.t < 2.2;
+        let s = std::mem::replace(&mut self.sucio, false);
+        vivo || intro || s || self.toque.is_some()
+    }
+
+    pub fn marcar_sucio(&mut self) {
+        self.sucio = true;
+    }
+
+    /// Crea o suelta texturas fuera del fotograma (reloj, app abierta).
+    pub fn preparar(&mut self, r: &mut GlesRenderer) -> Result<(), GlesError> {
+        let ahora = chrono::Local::now();
+        let minuto = ahora.format("%H:%M").to_string();
+        if minuto != self.minuto {
+            self.minuto = minuto;
+            self.tex.barra_clara = Some(subir(r, self.pintar_barra(&ahora, [255, 255, 255, 255]))?);
+            self.tex.barra_oscura = Some(subir(r, self.pintar_barra(&ahora, [20, 20, 24, 255]))?);
+            self.tex.widget = Some(subir(r, self.pintar_widget(&ahora))?);
+        }
+        match (self.app_abierta, self.tex.app.is_some()) {
+            (Some(i), false) => self.tex.app = Some(subir(r, self.pintar_app(i))?),
+            (None, true) => self.tex.app = None, // libera la memoria de la GPU
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn pintar_barra(&self, ahora: &chrono::DateTime<chrono::Local>, c: [u8; 4]) -> Pixmap {
+        let e = self.e;
+        let mut l = Pixmap::new(self.ancho as u32, (84.0 * e) as u32).unwrap();
+        let f = &self.fuentes;
+        f.escribir(&mut l, &ahora.format("%H:%M").to_string(), 54.0 * e, 58.0 * e, 33.0 * e, Peso::Seminegrita, c, Alineacion::Izquierda);
+        let col = |a: u8| color(c[0], c[1], c[2], a);
+        // Batería
+        let bat = sistema::bateria();
+        let (bx, by, bw, bh) = (self.ancho - 54.0 * e - 66.0 * e, 28.0 * e, 60.0 * e, 30.0 * e);
+        dibujo::borde_redondeado(&mut l, bx, by, bw, bh, 9.0 * e, 3.0 * e, col(150));
+        let p = bat.porcentaje.unwrap_or(50) as f32 / 100.0;
+        let relleno = if bat.porcentaje.is_some_and(|v| v <= 15) { color(255, 69, 58, 255) } else if bat.cargando { color(48, 209, 88, 255) } else { col(255) };
+        dibujo::rellenar_redondeado(&mut l, bx + 5.0 * e, by + 5.0 * e, (bw - 10.0 * e) * p, bh - 10.0 * e, 5.0 * e, relleno);
+        dibujo::rellenar_redondeado(&mut l, bx + bw + 3.0 * e, by + 9.0 * e, 4.5 * e, 12.0 * e, 2.0 * e, col(150));
+        if let Some(v) = bat.porcentaje {
+            f.escribir(&mut l, &format!("{v} %"), bx - 14.0 * e, 55.0 * e, 26.0 * e, Peso::Media, c, Alineacion::Derecha);
+        }
+        // Wi-Fi: tres arcos, rellenos según la calidad
+        if let Some(q) = sistema::wifi() {
+            let nivel = if q > 45.0 { 3 } else if q > 25.0 { 2 } else { 1 };
+            let cx = bx - 150.0 * e;
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 19"><g fill="none" stroke-width="2.6" stroke-linecap="round"><path d="M2 7a15 15 0 0 1 20 0" stroke="rgb({r},{g},{b})" stroke-opacity="{a3}"/><path d="M5.5 10.5a10 10 0 0 1 13 0" stroke="rgb({r},{g},{b})" stroke-opacity="{a2}"/></g><circle cx="12" cy="15.5" r="2.2" fill="rgb({r},{g},{b})"/></svg>"##,
+                r = c[0], g = c[1], b = c[2],
+                a3 = if nivel >= 3 { 1.0 } else { 0.35 },
+                a2 = if nivel >= 2 { 1.0 } else { 0.35 },
+            );
+            let icono = dibujo::svg(&svg, (42.0 * e) as u32, (33.0 * e) as u32);
+            l.draw_pixmap((cx) as i32, (27.0 * e) as i32, icono.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+        }
+        l
+    }
+
+    fn pintar_widget(&self, ahora: &chrono::DateTime<chrono::Local>) -> Pixmap {
+        let e = self.e;
+        let (w, h) = (936.0 * e, 255.0 * e);
+        let mut l = Pixmap::new(w as u32, h as u32).unwrap();
+        dibujo::rellenar_redondeado(&mut l, 0.0, 0.0, w, h, 51.0 * e, color(255, 255, 255, 41));
+        dibujo::borde_redondeado(&mut l, 1.0, 1.0, w - 2.0, h - 2.0, 50.0 * e, 1.5, color(255, 255, 255, 56));
+        let f = &self.fuentes;
+        let blanco = [255, 255, 255, 255];
+        f.escribir(&mut l, &ahora.format("%H:%M").to_string(), 48.0 * e, 168.0 * e, 140.0 * e, Peso::Ligera, blanco, Alineacion::Izquierda);
+        let fecha = sistema::fecha_larga(ahora);
+        f.escribir(&mut l, &fecha, w - 48.0 * e, 100.0 * e, 34.0 * e, Peso::Seminegrita, blanco, Alineacion::Derecha);
+        let (usada, total) = sistema::memoria();
+        let linea = format!("RAM {usada} / {total} MB");
+        f.escribir(&mut l, &linea, w - 48.0 * e, 152.0 * e, 28.0 * e, Peso::Media, [255, 255, 255, 200], Alineacion::Derecha);
+        f.escribir(&mut l, "Nura · OnePlus One", w - 48.0 * e, 198.0 * e, 26.0 * e, Peso::Media, [255, 255, 255, 150], Alineacion::Derecha);
+        l
+    }
+
+    fn pintar_app(&self, i: usize) -> Pixmap {
+        let e = self.e;
+        let (w, h) = (self.ancho, self.alto);
+        let mut l = Pixmap::new(w as u32, h as u32).unwrap();
+        l.fill(color(0xf4, 0xf3, 0xf8, 255));
+        let f = &self.fuentes;
+        let app = &APPS[i];
+        let negro = [17, 17, 17, 255];
+        let gris = [138, 138, 147, 255];
+        f.escribir(&mut l, app.nombre, 60.0 * e, 250.0 * e, 78.0 * e, Peso::Seminegrita, negro, Alineacion::Izquierda);
+
+        if app.clave == "ajustes" {
+            let (usada, total) = sistema::memoria();
+            let bat = sistema::bateria();
+            let filas: Vec<(String, String)> = vec![
+                ("Dispositivo".into(), "OnePlus One".into()),
+                ("Sistema".into(), sistema::sistema_operativo()),
+                ("Kernel".into(), sistema::kernel()),
+                ("Memoria".into(), format!("{usada} de {total} MB")),
+                ("Brisa (este proceso)".into(), format!("{:.1} MB", sistema::memoria_propia())),
+                ("Batería".into(), match bat.porcentaje { Some(p) => format!("{p} %{}", if bat.cargando { " · cargando" } else { "" }), None => "—".into() }),
+                ("Encendido".into(), sistema::encendido()),
+                ("Interfaz".into(), format!("Brisa {}", env!("CARGO_PKG_VERSION"))),
+            ];
+            f.escribir(&mut l, "INFORMACIÓN", 84.0 * e, 360.0 * e, 28.0 * e, Peso::Seminegrita, gris, Alineacion::Izquierda);
+            let alto_fila = 110.0 * e;
+            let (cx, cy, cw) = (48.0 * e, 384.0 * e, w - 96.0 * e);
+            dibujo::rellenar_redondeado(&mut l, cx, cy, cw, alto_fila * filas.len() as f32, 33.0 * e, color(255, 255, 255, 255));
+            for (k, (a, b)) in filas.iter().enumerate() {
+                let y = cy + alto_fila * k as f32;
+                f.escribir(&mut l, a, cx + 39.0 * e, y + 68.0 * e, 34.0 * e, Peso::Media, negro, Alineacion::Izquierda);
+                f.escribir(&mut l, b, cx + cw - 39.0 * e, y + 68.0 * e, 32.0 * e, Peso::Media, gris, Alineacion::Derecha);
+                if k + 1 < filas.len() {
+                    dibujo::rellenar_redondeado(&mut l, cx + 39.0 * e, y + alto_fila - 1.0, cw - 39.0 * e, 1.5, 0.0, color(225, 225, 230, 255));
+                }
+            }
+        } else {
+            let lado = (300.0 * e) as u32;
+            let icono = Self::pintar_icono(f, app, lado);
+            l.draw_pixmap(((w - lado as f32) / 2.0) as i32, (h * 0.36) as i32, icono.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            f.escribir(&mut l, "Próximamente", w / 2.0, h * 0.36 + lado as f32 + 110.0 * e, 52.0 * e, Peso::Seminegrita, negro, Alineacion::Centro);
+            f.escribir(&mut l, "Esta app llegará en la fase 2.", w / 2.0, h * 0.36 + lado as f32 + 170.0 * e, 34.0 * e, Peso::Media, gris, Alineacion::Centro);
+        }
+        f.escribir(&mut l, "Desliza desde abajo para volver", w / 2.0, h - 90.0 * e, 28.0 * e, Peso::Media, [160, 160, 168, 255], Alineacion::Centro);
+        dibujo::redondear_esquinas(&mut l, 54.0 * e);
+        l
+    }
+
+    // ---------- pintado por fotograma (solo composición de texturas) ----------
+
+    pub fn dibujar(&self, frame: &mut GlesFrame<'_, '_>) -> Result<(), GlesError> {
+        let todo = Rectangle::<i32, Physical>::from_size((self.ancho as i32, self.alto as i32).into());
+        frame.clear(Color32F::new(0.0, 0.0, 0.0, 1.0), &[todo])?;
+
+        let pintar = |frame: &mut GlesFrame<'_, '_>, tex: &GlesTexture, c: Caja, alfa: f32| -> Result<(), GlesError> {
+            if alfa <= 0.003 || c.w < 1.0 || c.h < 1.0 {
+                return Ok(());
+            }
+            let src = Rectangle::<f64, CoordBuffer>::from_size(tex.size().to_f64());
+            let dst = Rectangle::<i32, Physical>::new(
+                (c.x.round() as i32, c.y.round() as i32).into(),
+                (c.w.round() as i32, c.h.round() as i32).into(),
+            );
+            Frame::render_texture_from_to(frame, tex, src, dst, &[todo], &[], Transform::Normal, alfa.min(1.0))
+        };
+
+        let abrir = self.abrir.valor.clamp(0.0, 1.0);
+        // La pantalla de inicio se aleja un poco cuando hay una app delante.
+        let s_inicio = 1.0 - 0.06 * abrir;
+        let (cx, cy) = (self.ancho / 2.0, self.alto / 2.0);
+        let inicio = |c: Caja| c.escalar(s_inicio, cx, cy);
+
+        pintar(frame, &self.tex.fondo, Caja { x: 0.0, y: 0.0, w: self.ancho, h: self.alto }, 1.0)?;
+
+        // Widget
+        if let Some(w) = &self.tex.widget {
+            let p = rebote((self.t - 0.1) / 1.0);
+            let c = Caja { x: 72.0 * self.e, y: 180.0 * self.e, w: w.size().w as f32, h: w.size().h as f32 };
+            let c = c.escalar(0.9 + 0.1 * p, c.x + c.w / 2.0, c.y + c.h / 2.0);
+            pintar(frame, w, inicio(c), (p * 1.5).min(1.0))?;
+        }
+        // Dock
+        let dock = Caja { x: 36.0 * self.e, y: self.alto - (1920.0 - 1629.0) * self.e, w: self.tex.dock.size().w as f32, h: self.tex.dock.size().h as f32 };
+        pintar(frame, &self.tex.dock, inicio(dock), ((self.t - 0.05) / 0.5).clamp(0.0, 1.0))?;
+
+        // Iconos con entrada escalonada y rebote
+        for i in 0..APPS.len() {
+            if self.app_abierta == Some(i) && abrir > 0.02 {
+                continue; // el icono "se convierte" en la app
+            }
+            let c = self.caja_icono(i);
+            let dist = ((c.x - 450.0 * self.e).powi(2) + (c.y - 960.0 * self.e).powi(2)).sqrt() / (1050.0 * self.e);
+            let p = rebote((self.t - 0.15 - dist * 0.35) / 1.0);
+            let mut s = 0.55 + 0.45 * p;
+            if let Some(Toque { modo: ModoToque::Icono(k), .. }) = &self.toque {
+                if *k == i {
+                    s *= 1.0 - 0.1 * self.pulsar.valor;
+                }
+            }
+            let ce = c.escalar(s, c.x + c.w / 2.0, c.y + c.h / 2.0);
+            let alfa = (p * 1.5).min(1.0);
+            pintar(frame, &self.tex.iconos[i], inicio(ce), alfa)?;
+            if i < EN_CUADRICULA {
+                let et = &self.tex.etiquetas[i];
+                let (ew, eh) = (et.size().w as f32, et.size().h as f32);
+                let ce = Caja { x: c.x + c.w / 2.0 - ew / 2.0, y: c.y + c.h + 6.0 * self.e, w: ew, h: eh };
+                pintar(frame, et, inicio(ce), alfa)?;
+            }
+        }
+
+        // Oscurecer el inicio detrás de la app
+        if abrir > 0.0 {
+            frame.draw_solid(todo, &[todo], Color32F::new(0.0, 0.0, 0.0, 0.35 * abrir))?;
+        }
+
+        // App abierta (o abriéndose / cerrándose)
+        if let (Some(i), Some(tex)) = (self.app_abierta, &self.tex.app) {
+            let c = self.caja_app();
+            pintar(frame, tex, c, (self.abrir.valor * 2.5).clamp(0.0, 1.0))?;
+            // Al principio y al final se ve el icono creciendo/encogiendo
+            let alfa_icono = (1.0 - self.abrir.valor * 2.2).clamp(0.0, 1.0);
+            pintar(frame, &self.tex.iconos[i], c, alfa_icono)?;
+        }
+
+        // Barra de estado y pastilla de inicio (oscuras sobre la app, claras sobre el fondo)
+        let k = if self.app_abierta.is_some() {
+            ((abrir * (1.0 - self.arrastre.valor.clamp(0.0, 1.0)) - 0.6) / 0.3).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if let (Some(bc), Some(bo)) = (&self.tex.barra_clara, &self.tex.barra_oscura) {
+            let c = Caja { x: 0.0, y: 0.0, w: bc.size().w as f32, h: bc.size().h as f32 };
+            pintar(frame, bc, c, 1.0 - k)?;
+            pintar(frame, bo, c, k)?;
+        }
+        let pc = &self.tex.pastilla_clara;
+        let (pw, ph) = (pc.size().w as f32, pc.size().h as f32);
+        let p = Caja { x: (self.ancho - pw) / 2.0, y: self.alto - 33.0 * self.e - ph, w: pw, h: ph };
+        pintar(frame, pc, p, 1.0 - k)?;
+        pintar(frame, &self.tex.pastilla_oscura, p, k)?;
+        Ok(())
+    }
+}

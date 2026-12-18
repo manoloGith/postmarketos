@@ -1,0 +1,55 @@
+name: Brisa (armv7 para el OnePlus One)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "brisa/**"
+      - ".github/workflows/brisa.yml"
+
+jobs:
+  compilar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm
+
+      - name: Caché de cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache-cargo
+            brisa/target
+          key: brisa-armv7-alpine323-${{ hashFiles('brisa/Cargo.lock') }}
+          restore-keys: brisa-armv7-alpine323-
+
+      - name: Compilar en Alpine 3.23 armv7 (la base de Nura v25.12)
+        run: |
+          mkdir -p .cache-cargo
+          docker run --rm --platform linux/arm/v7 \
+            -v "$PWD":/src -v "$PWD/.cache-cargo":/root/.cargo/registry \
+            -w /src/brisa alpine:3.23 sh -euxc '
+              apk add --no-cache rust cargo pkgconf libinput-dev eudev-dev libseat-dev mesa-dev libdrm-dev libxkbcommon-dev file
+              rustc --version
+              cargo build --release --locked
+              file target/release/brisa
+              ls -la target/release/brisa
+            '
+          sudo chown -R "$(id -u):$(id -g)" brisa/target .cache-cargo
+
+      - name: Preparar artefacto
+        run: |
+          mkdir -p salida
+          cp brisa/target/release/brisa salida/
+          cp brisa/README.md salida/LEEME.md
+          (cd salida && sha256sum * > SHA256SUMS.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brisa-armv7
+          path: salida/
+          retention-days: 14
