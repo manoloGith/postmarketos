@@ -66,6 +66,7 @@ jobs:
           mkdir -p salida
           ls -la /tmp/export/
           cp -L /tmp/export/boot.img salida/ 2>/dev/null || true
+          cp -L /tmp/export/lk2nd.img salida/ 2>/dev/null || true
           ROOTFS="$(readlink -f /tmp/export/$DEVICE.img)"
           if file "$ROOTFS" | grep -qi "android sparse"; then
             cp "$ROOTFS" salida/$DEVICE-rootfs-sparse.img
