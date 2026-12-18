@@ -29,6 +29,15 @@ Además deja el arranque **sin logos ni textos de postmarketOS**: añade `pmos.n
 
 La configuración queda en `/etc/conf.d/brisa` y el registro en `/var/log/brisa.log`. `doas brisa --desinstalar` lo deshace todo.
 
+## Logo del bootloader (sustituye al de OnePlus)
+
+```sh
+doas brisa --logo-oneplus             # guarda una copia y pone el Gema en gris
+doas brisa --logo-oneplus-restaurar   # vuelve a poner el logo original de OnePlus
+```
+
+La partición `LOGO` usa el formato «SPLASH!!» de OnePlus: cabecera de 512 bytes y los bytes R,G,B comprimidos en pares (valor, veces). Como solo se agrupan bytes iguales, una imagen en color no cabe en el hueco del logo (69 KB): por eso el Gema del bootloader es gris, y se «ilumina» en color cuando arranca Brisa, en el mismo sitio. Solo se reescribe la primera imagen; las demás (cargador, fastboot…) no se tocan. La copia del original queda en `/var/lib/brisa/logo-original.bin`.
+
 ## Probar en el móvil
 
 Una sola vez:

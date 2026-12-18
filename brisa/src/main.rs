@@ -10,6 +10,7 @@ mod dibujo;
 mod drm;
 mod escena;
 mod instalar;
+mod logo_oneplus;
 mod muelle;
 mod pantalla;
 mod sistema;
@@ -36,6 +37,15 @@ fn main() {
         captura::ejecutar(std::path::Path::new(&dir), w, h, todas, con_arranque)
     } else if args.iter().any(|a| a == "--instalar") {
         instalar::instalar()
+    } else if args.iter().any(|a| a == "--logo-oneplus") {
+        logo_oneplus::instalar()
+    } else if args.iter().any(|a| a == "--logo-oneplus-restaurar") {
+        logo_oneplus::restaurar()
+    } else if let Some(i) = args.iter().position(|a| a == "--logo-oneplus-prueba") {
+        match (args.get(i + 1), args.get(i + 2)) {
+            (Some(a), Some(b)) => logo_oneplus::prueba(a, b),
+            _ => Err("uso: brisa --logo-oneplus-prueba original.bin nueva.bin".into()),
+        }
     } else if let Some(i) = args.iter().position(|a| a == "--sistema") {
         instalar::sistema(args.get(i + 1).map(String::as_str).unwrap_or(""))
     } else if args.iter().any(|a| a == "--desinstalar") {

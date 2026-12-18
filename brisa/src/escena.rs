@@ -105,7 +105,7 @@ struct Arranque {
     terminado_en: Option<f32>,
 }
 
-static LOGO_SVG: &str = include_str!("../recursos/logo-gema.svg");
+pub static LOGO_SVG: &str = include_str!("../recursos/logo-gema.svg");
 
 // Medidas de la ventana en el diseño de 1080 px.
 const MENU_W: f32 = 840.0;
