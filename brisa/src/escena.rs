@@ -43,6 +43,13 @@ const APPS: [App; 16] = [
     App { clave: "camara", nombre: "Cámara", fondo: ("#d7d7de", "#9c9ca8"), glifo: r##"<rect x="3" y="7" width="18" height="12" rx="3" fill="#2b2b33"/><path d="M8.5 7l1.5-2.5h4L15.5 7z" fill="#2b2b33"/><circle cx="12" cy="13" r="3.6" fill="#9c9ca8"/><circle cx="12" cy="13" r="2" fill="#2b2b33"/>"## },
 ];
 const EN_CUADRICULA: usize = 12;
+/// Los textos del diseño se ven pequeños a 401 ppi: se agrandan un 35 %.
+const TEXTO_BASE: f32 = 1.35;
+
+/// Ajuste extra sin recompilar: BRISA_TEXTO=1.2 (entre 0.7 y 2.0).
+fn factor_texto() -> f32 {
+    std::env::var("BRISA_TEXTO").ok().and_then(|v| v.replace(',', ".").parse::<f32>().ok()).unwrap_or(1.0).clamp(0.7, 2.0)
+}
 
 #[derive(Clone, Copy)]
 struct Caja {
@@ -104,6 +111,8 @@ pub struct Escena {
     ancho: f32,
     alto: f32,
     e: f32,
+    /// Escala de los textos (la pantalla del OnePlus One es muy densa).
+    tx: f32,
     fuentes: Fuentes,
     tex: Texturas,
     t: f32,
@@ -128,6 +137,7 @@ impl Escena {
     pub fn new(r: &mut GlesRenderer, ancho: i32, alto: i32) -> Result<Self, GlesError> {
         let (ancho, alto) = (ancho as f32, alto as f32);
         let e = ancho / ANCHO_DISEÑO;
+        let tx = e * TEXTO_BASE * factor_texto();
         let fuentes = Fuentes::new();
 
         // Fondo a 1/4 de resolución (lo escala la GPU).
@@ -139,12 +149,12 @@ impl Escena {
         for (i, app) in APPS.iter().enumerate() {
             iconos.push(subir(r, Self::pintar_icono(&fuentes, app, lado))?);
             if i < EN_CUADRICULA {
-                let (w, h) = ((250.0 * e) as u32, (48.0 * e) as u32);
+                let (w, h) = ((270.0 * tx) as u32, (50.0 * tx) as u32);
                 let mut l = Pixmap::new(w, h).unwrap();
                 let c = w as f32 / 2.0;
-                let tam = 28.0 * e;
-                fuentes.escribir(&mut l, app.nombre, c, 36.0 * e + 2.0 * e, tam, Peso::Media, [0, 0, 0, 90], Alineacion::Centro);
-                fuentes.escribir(&mut l, app.nombre, c, 36.0 * e, tam, Peso::Media, [255, 255, 255, 255], Alineacion::Centro);
+                let tam = 28.0 * tx;
+                fuentes.escribir(&mut l, app.nombre, c, 37.0 * tx + 2.0 * e, tam, Peso::Media, [0, 0, 0, 90], Alineacion::Centro);
+                fuentes.escribir(&mut l, app.nombre, c, 37.0 * tx, tam, Peso::Media, [255, 255, 255, 255], Alineacion::Centro);
                 etiquetas.push(subir(r, l)?);
             }
         }
@@ -168,6 +178,7 @@ impl Escena {
             ancho,
             alto,
             e,
+            tx,
             fuentes,
             tex: Texturas {
                 fondo,
@@ -374,7 +385,7 @@ impl Escena {
     }
 
     fn pintar_barra(&self, ahora: &chrono::DateTime<chrono::Local>, c: [u8; 4]) -> Pixmap {
-        let e = self.e;
+        let e = self.tx;
         let mut l = Pixmap::new(self.ancho as u32, (84.0 * e) as u32).unwrap();
         let f = &self.fuentes;
         f.escribir(&mut l, &ahora.format("%H:%M").to_string(), 54.0 * e, 58.0 * e, 33.0 * e, Peso::Seminegrita, c, Alineacion::Izquierda);
@@ -414,18 +425,19 @@ impl Escena {
         dibujo::borde_redondeado(&mut l, 1.0, 1.0, w - 2.0, h - 2.0, 50.0 * e, 1.5, color(255, 255, 255, 56));
         let f = &self.fuentes;
         let blanco = [255, 255, 255, 255];
-        f.escribir(&mut l, &ahora.format("%H:%M").to_string(), 48.0 * e, 168.0 * e, 140.0 * e, Peso::Ligera, blanco, Alineacion::Izquierda);
+        let tx = self.tx;
+        f.escribir(&mut l, &ahora.format("%H:%M").to_string(), 44.0 * e, 140.0 * e, 120.0 * e, Peso::Ligera, blanco, Alineacion::Izquierda);
         let fecha = sistema::fecha_larga(ahora);
-        f.escribir(&mut l, &fecha, w - 48.0 * e, 100.0 * e, 34.0 * e, Peso::Seminegrita, blanco, Alineacion::Derecha);
+        f.escribir(&mut l, &fecha, 48.0 * e, 212.0 * e, 30.0 * tx, Peso::Seminegrita, blanco, Alineacion::Izquierda);
         let (usada, total) = sistema::memoria();
         let linea = format!("RAM {usada} / {total} MB");
-        f.escribir(&mut l, &linea, w - 48.0 * e, 152.0 * e, 28.0 * e, Peso::Media, [255, 255, 255, 200], Alineacion::Derecha);
-        f.escribir(&mut l, "Nura · OnePlus One", w - 48.0 * e, 198.0 * e, 26.0 * e, Peso::Media, [255, 255, 255, 150], Alineacion::Derecha);
+        f.escribir(&mut l, &linea, w - 48.0 * e, 92.0 * e, 26.0 * tx, Peso::Media, [255, 255, 255, 210], Alineacion::Derecha);
+        f.escribir(&mut l, "Nura · OnePlus One", w - 48.0 * e, 140.0 * e, 24.0 * tx, Peso::Media, [255, 255, 255, 160], Alineacion::Derecha);
         l
     }
 
     fn pintar_app(&self, i: usize) -> Pixmap {
-        let e = self.e;
+        let e = self.tx;
         let (w, h) = (self.ancho, self.alto);
         let mut l = Pixmap::new(w as u32, h as u32).unwrap();
         l.fill(color(0xf4, 0xf3, 0xf8, 255));

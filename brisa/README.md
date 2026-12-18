@@ -33,6 +33,12 @@ LIBSEAT_BACKEND=noop ./brisa
 
 Para salir: botón de encendido o Ctrl+C en la sesión SSH.
 
+Tamaño del texto sin recompilar (de 0.7 a 2.0; por defecto 1.0):
+
+```sh
+BRISA_TEXTO=1.2 LIBSEAT_BACKEND=noop ./brisa
+```
+
 ## Probar en un PC sin pantalla
 
 ```sh
