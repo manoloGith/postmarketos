@@ -60,11 +60,7 @@ jobs:
           fi
           pmbootstrap --details-to-stdout -y install --password "$PW" --add openssh-server
 
-      - name: Personalizar la imagen (Wi-Fi, brillo, IP en pantalla)
-        env:
-          WIFI_SSID: ${{ secrets.WIFI_SSID }}
-          WIFI_PSK: ${{ secrets.WIFI_PSK }}
-          REPO_PRIVADO: ${{ github.event.repository.private }}
+      - name: Personalizar la imagen (Wi-Fi desde cache, brillo, IP en pantalla)
         run: |
           IMG="$(pmbootstrap config work)/chroot_native/home/pmos/rootfs/$DEVICE.img"
           pmbootstrap -q shutdown || true
@@ -108,21 +104,46 @@ jobs:
           sudo chmod 755 $M/etc/local.d/50-brillo-e-ip.start
           sudo ln -sf /etc/init.d/local $M/etc/runlevels/default/local
 
-          # Wi-Fi: solo si hay secretos y el repositorio es privado
-          if [ -n "$WIFI_SSID" ] && [ -n "$WIFI_PSK" ]; then
-            if [ "$REPO_PRIVADO" != "true" ]; then
-              sudo umount $M; sudo losetup -d "$LOOP"
-              echo "::error::El repositorio es publico: no meto la clave del Wi-Fi en un artefacto descargable. Hazlo privado y vuelve a lanzarlo."
-              exit 1
-            fi
-            sudo mkdir -p $M/etc/NetworkManager/system-connections
-            F=$M/etc/NetworkManager/system-connections/wifi-casa.nmconnection
-            printf '[connection]\nid=wifi-casa\ntype=wifi\nautoconnect=true\n\n[wifi]\nmode=infrastructure\nssid=%s\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n' "$WIFI_SSID" "$WIFI_PSK" | sudo tee "$F" > /dev/null
-            sudo chown root:root "$F"; sudo chmod 600 "$F"
-            echo "Wi-Fi configurado (SSID oculto en el log)."
-          else
-            echo "::warning::Sin secretos WIFI_SSID/WIFI_PSK: la imagen no se conectara sola al Wi-Fi."
+          # Wi-Fi desde la particion "cache": la clave nunca pasa por GitHub.
+          # En el PC: fastboot flash cache wifi.txt  (lineas NURA-WIFI-V1 / SSID= / PSK=)
+          sudo tee $M/etc/local.d/40-wifi-desde-cache.start > /dev/null <<'EOS'
+          #!/bin/sh
+          DEV=""
+          [ -e /dev/disk/by-partlabel/cache ] && DEV=/dev/disk/by-partlabel/cache
+          if [ -z "$DEV" ]; then
+            for u in /sys/class/block/*/uevent; do
+              if grep -qx 'PARTNAME=cache' "$u"; then
+                DEV="/dev/$(sed -n 's/^DEVNAME=//p' "$u")"; break
+              fi
+            done
           fi
+          [ -n "$DEV" ] && [ -b "$DEV" ] || exit 0
+          T=/run/wifi-cache.txt
+          dd if="$DEV" bs=4096 count=1 2>/dev/null | tr -d '\000\r' > "$T"
+          if grep -q 'NURA-WIFI-V1' "$T"; then
+            SSID=$(sed -n 's/^SSID=//p' "$T" | head -n1)
+            PSK=$(sed -n 's/^PSK=//p' "$T" | head -n1)
+            if [ -n "$SSID" ]; then
+              umask 077
+              mkdir -p /etc/NetworkManager/system-connections
+              F=/etc/NetworkManager/system-connections/wifi-casa.nmconnection
+              {
+                printf '[connection]\nid=wifi-casa\ntype=wifi\nautoconnect=true\n\n'
+                printf '[wifi]\nmode=infrastructure\nssid=%s\n\n' "$SSID"
+                if [ -n "$PSK" ]; then printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "$PSK"; fi
+                printf '[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n'
+              } > "$F"
+              chown root:root "$F"; chmod 600 "$F"
+              printf '\n\n*** Wi-Fi "%s" configurado desde wifi.txt ***\n\n' "$SSID" > /dev/tty1
+              nmcli connection reload >/dev/null 2>&1
+              (sleep 3; nmcli connection up wifi-casa >/dev/null 2>&1) &
+            fi
+            # Borrar la clave de la particion
+            dd if=/dev/zero of="$DEV" bs=4096 count=1 conv=fsync 2>/dev/null
+          fi
+          rm -f "$T"
+          EOS
+          sudo chmod 755 $M/etc/local.d/40-wifi-desde-cache.start
           ls -la $M/etc/runlevels/default/ | grep -iE "local|networkmanager|sshd|wpa" || true
           sync; sudo umount $M; sudo losetup -d "$LOOP"
 
