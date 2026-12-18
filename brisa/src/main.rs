@@ -34,6 +34,8 @@ fn main() {
         captura::ejecutar(std::path::Path::new(&dir), w, h, todas)
     } else if args.iter().any(|a| a == "--instalar") {
         instalar::instalar()
+    } else if let Some(i) = args.iter().position(|a| a == "--sistema") {
+        instalar::sistema(args.get(i + 1).map(String::as_str).unwrap_or(""))
     } else if args.iter().any(|a| a == "--desinstalar") {
         instalar::desinstalar()
     } else if args.iter().any(|a| a == "--version" || a == "-V") {

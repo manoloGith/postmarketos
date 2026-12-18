@@ -357,11 +357,12 @@ pub fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
 /// sin contraseña). Devuelve false si no se pudo lanzar.
 fn ejecutar_accion(accion: AccionSistema) -> bool {
     let orden = match accion {
-        AccionSistema::Apagar => crate::instalar::ORDEN_APAGAR,
-        AccionSistema::Reiniciar => crate::instalar::ORDEN_REINICIAR,
+        AccionSistema::Apagar => "apagar",
+        AccionSistema::Reiniciar => "reiniciar",
     };
-    info!("{accion:?}: doas -n {orden}");
-    match std::process::Command::new("doas").args(["-n", orden]).status() {
+    let binario = crate::instalar::BINARIO;
+    info!("{accion:?}: doas -n {binario} --sistema {orden} (cargador conectado: {})", crate::sistema::cargador_conectado());
+    match std::process::Command::new("doas").args(["-n", binario, "--sistema", orden]).status() {
         Ok(s) if s.success() => true,
         Ok(s) => {
             warn!("{orden} terminó con {s}. ¿Falta `doas brisa --instalar`?");

@@ -13,10 +13,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-pub const ORDEN_APAGAR: &str = "/sbin/poweroff";
-pub const ORDEN_REINICIAR: &str = "/sbin/reboot";
 
-const BINARIO: &str = "/usr/local/bin/brisa";
+pub const BINARIO: &str = "/usr/local/bin/brisa";
 const SERVICIO: &str = "/etc/init.d/brisa";
 const CONFIG: &str = "/etc/conf.d/brisa";
 const DOAS: &str = "/etc/doas.d/brisa.conf";
@@ -144,7 +142,7 @@ pub fn instalar() -> Resultado {
     escribir(
         DOAS,
         &format!(
-            "# Creado por `brisa --instalar`\npermit nopass {usuario} as root cmd {ORDEN_APAGAR}\npermit nopass {usuario} as root cmd {ORDEN_REINICIAR}\n"
+            "# Creado por `brisa --instalar`: solo apagar y reiniciar\npermit nopass {usuario} as root cmd {BINARIO} args --sistema apagar\npermit nopass {usuario} as root cmd {BINARIO} args --sistema reiniciar\n"
         ),
         0o600,
     )?;
@@ -184,4 +182,30 @@ pub fn desinstalar() -> Resultado {
     }
     println!("Brisa desinstalada. Al reiniciar verás la consola de siempre.");
     Ok(())
+}
+
+/// `doas brisa --sistema apagar|reiniciar`: apaga o reinicia pidiéndoselo al
+/// init que esté en marcha (openrc-init o el init de busybox).
+pub fn sistema(accion: &str) -> Resultado {
+    if !soy_root() {
+        return Err("hay que ejecutarlo como root".into());
+    }
+    let apagar = match accion {
+        "apagar" => true,
+        "reiniciar" => false,
+        _ => return Err("uso: brisa --sistema apagar|reiniciar".into()),
+    };
+    let init = fs::read_link("/proc/1/exe").map(|p| p.display().to_string()).unwrap_or_default();
+    println!("init: {init}; acción: {accion}");
+    // Guardar en disco todo lo pendiente antes de nada.
+    let _ = Command::new("sync").status();
+    let ok = if init.contains("openrc-init") && Path::new("/sbin/openrc-shutdown").exists() {
+        let modo = if apagar { "-p" } else { "-r" };
+        ejecutar("/sbin/openrc-shutdown", &[modo, "now"])
+    } else if apagar {
+        ejecutar("/sbin/poweroff", &[])
+    } else {
+        ejecutar("/sbin/reboot", &[])
+    };
+    if ok { Ok(()) } else { Err("el sistema no aceptó la orden".into()) }
 }

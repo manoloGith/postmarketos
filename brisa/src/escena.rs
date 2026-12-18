@@ -539,9 +539,18 @@ impl Escena {
             AccionSistema::Apagar => "Apagando…",
             AccionSistema::Reiniciar => "Reiniciando…",
         };
-        let w = self.fuentes.medir(texto, 40.0 * tx, Peso::Media) + 40.0 * tx;
-        let mut l = Pixmap::new(w as u32, (80.0 * tx) as u32).unwrap();
+        let aviso = (accion == AccionSistema::Apagar && sistema::cargador_conectado())
+            .then_some("Con el cable conectado, el móvil se volverá a encender para cargar");
+        let mut w = self.fuentes.medir(texto, 40.0 * tx, Peso::Media) + 40.0 * tx;
+        if let Some(a) = aviso {
+            w = w.max(self.fuentes.medir(a, 22.0 * tx, Peso::Media) + 40.0 * tx).min(self.ancho);
+        }
+        let h = if aviso.is_some() { 140.0 * tx } else { 80.0 * tx };
+        let mut l = Pixmap::new(w as u32, h as u32).unwrap();
         self.fuentes.escribir(&mut l, texto, w / 2.0, 56.0 * tx, 40.0 * tx, Peso::Media, [255, 255, 255, 230], Alineacion::Centro);
+        if let Some(a) = aviso {
+            self.fuentes.escribir(&mut l, a, w / 2.0, 118.0 * tx, 22.0 * tx, Peso::Media, [255, 255, 255, 140], Alineacion::Centro);
+        }
         l
     }
 

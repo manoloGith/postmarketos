@@ -111,3 +111,13 @@ pub fn fecha_larga(ahora: &chrono::DateTime<chrono::Local>) -> String {
         MESES[ahora.month0() as usize]
     )
 }
+
+/// ¿Hay un cargador o un cable USB dando corriente?
+pub fn cargador_conectado() -> bool {
+    let Ok(dir) = fs::read_dir("/sys/class/power_supply") else { return false };
+    dir.flatten().any(|e| {
+        let p = e.path();
+        let tipo = fs::read_to_string(p.join("type")).unwrap_or_default();
+        tipo.trim() != "Battery" && fs::read_to_string(p.join("online")).is_ok_and(|v| v.trim() == "1")
+    })
+}
