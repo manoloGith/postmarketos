@@ -399,7 +399,7 @@ impl Escena {
                 a.barra.ir_a(1.0);
             } else if fraccion > a.barra.objetivo {
                 // La barra nunca retrocede y no llega al final hasta que termina.
-                a.barra.ir_a(fraccion.min(0.94));
+                a.barra.ir_a(fraccion.min(0.98));
             }
             self.sucio = true;
         }

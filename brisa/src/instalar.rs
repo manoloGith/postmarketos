@@ -170,6 +170,8 @@ pub fn instalar() -> Resultado {
         println!("  {CONFIG} ya existe: se conserva");
     }
     escribir(SERVICIO, &servicio(&usuario), 0o755)?;
+    fs::create_dir_all("/var/lib/brisa")?;
+    ejecutar("chown", &[&usuario, "/var/lib/brisa"]);
     ejecutar("rc-update", &["del", "brisa", "default"]); // instalaciones anteriores
     ejecutar("rc-update", &["add", "brisa", "boot"]);
 

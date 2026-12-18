@@ -353,18 +353,26 @@ pub fn ejecutar(con_arranque: bool) -> Result<(), Box<dyn std::error::Error>> {
     // Barra de carga: seguir el arranque de OpenRC hasta que termine.
     if con_arranque {
         let inicio = Instant::now();
-        manejador.insert_source(Timer::from_duration(Duration::from_millis(250)), move |_, _, st| {
-            let p = crate::arranque::progreso();
-            // Por si algún servicio se queda colgado: como mucho 90 s de logo.
-            let fin = p.terminado || inicio.elapsed() > Duration::from_secs(90);
-            st.escena.progreso_arranque(p.fraccion, fin);
+        let esperado = crate::arranque::duracion_esperada();
+        info!("Arranque: se esperan {esperado:.1} s (medido en el anterior)");
+        manejador.insert_source(Timer::from_duration(Duration::from_millis(100)), move |_, _, st| {
+            let t = inicio.elapsed().as_secs_f32();
+            let listo = crate::arranque::terminado();
+            // Por si algo se queda colgado: como mucho 45 s de logo.
+            let fin = listo || t > 45.0;
+            st.escena.progreso_arranque(crate::arranque::fraccion_por_tiempo(t, esperado), fin);
             st.ultima_actividad = Instant::now();
             st.despertar();
             if fin {
-                info!("Arranque terminado ({:.0} %)", p.fraccion * 100.0);
+                if listo {
+                    crate::arranque::guardar_duracion(t);
+                    info!("Arranque terminado en {t:.1} s");
+                } else {
+                    warn!("Arranque: tope de 45 s alcanzado sin que OpenRC terminara");
+                }
                 TimeoutAction::Drop
             } else {
-                TimeoutAction::ToDuration(Duration::from_millis(250))
+                TimeoutAction::ToDuration(Duration::from_millis(100))
             }
         })?;
     }

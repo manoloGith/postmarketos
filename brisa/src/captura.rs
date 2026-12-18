@@ -80,8 +80,7 @@ pub fn ejecutar(dir: &Path, ancho: i32, alto: i32, todas: bool, con_arranque: bo
         let t = f as f32 / fps;
         if con_arranque && t < desfase {
             // Servicios que van arrancando a saltos, y fin a los 2,8 s
-            let p = ((t / 0.5).floor() * 0.5 / 2.8).min(1.0);
-            escena.progreso_arranque(p, t >= 2.8);
+            escena.progreso_arranque(crate::arranque::fraccion_por_tiempo(t, 2.8), t >= 2.8);
         }
         while idx_guion < guion.len() && guion[idx_guion].0 <= t {
             match guion[idx_guion].1 {
