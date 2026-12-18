@@ -28,7 +28,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y git android-sdk-libsparse-utils xz-utils
           sudo modprobe loop || true
-          python3 -m pip install --user --break-system-packages pmbootstrap
+          git clone --depth 1 https://gitlab.postmarketos.org/postmarketOS/pmbootstrap.git "$HOME/pmbootstrap"
+          mkdir -p "$HOME/.local/bin"
+          ln -sf "$HOME/pmbootstrap/pmbootstrap.py" "$HOME/.local/bin/pmbootstrap"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: pmbootstrap init (sin preguntas)
