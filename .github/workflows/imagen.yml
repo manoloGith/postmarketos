@@ -1,0 +1,95 @@
+name: Imagen postmarketOS OnePlus One
+
+on:
+  workflow_dispatch:
+    inputs:
+      canal:
+        description: "Rama de pmaports (v25.12 = estable, master = edge)"
+        default: "v25.12"
+      ui:
+        description: "Interfaz (console, sxmo-de-sway, phosh...)"
+        default: "console"
+  push:
+    paths:
+      - ".github/workflows/imagen.yml"
+
+env:
+  DEVICE: oneplus-bacon
+  CANAL: ${{ github.event.inputs.canal || 'v25.12' }}
+  UI: ${{ github.event.inputs.ui || 'console' }}
+
+jobs:
+  construir:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Dependencias del sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git android-sdk-libsparse-utils xz-utils
+          sudo modprobe loop || true
+          python3 -m pip install --user --break-system-packages pmbootstrap
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: pmbootstrap init (sin preguntas)
+        run: |
+          pmbootstrap --version
+          yes '' | pmbootstrap --details-to-stdout init || true
+          APORTS="$(pmbootstrap config aports)"
+          echo "pmaports en: $APORTS"
+          git -C "$APORTS" fetch origin "$CANAL"
+          git -C "$APORTS" checkout -B "$CANAL" "origin/$CANAL"
+          pmbootstrap config device "$DEVICE"
+          pmbootstrap config ui "$UI"
+          pmbootstrap config hostname oneplus-one
+          pmbootstrap config user user
+          pmbootstrap -q shutdown || true
+          pmbootstrap status || true
+          echo "----- deviceinfo -----"
+          find "$APORTS/device" -path "*device-$DEVICE/deviceinfo" -exec cat {} \;
+
+      - name: pmbootstrap install
+        env:
+          PMOS_PASSWORD: ${{ secrets.PMOS_PASSWORD }}
+        run: |
+          PW="${PMOS_PASSWORD:-147147}"
+          if [ -z "$PMOS_PASSWORD" ]; then
+            echo "::warning::Sin secreto PMOS_PASSWORD: se usa la contraseña provisional 147147. Cámbiala con 'passwd' al entrar."
+          fi
+          pmbootstrap --details-to-stdout -y install --password "$PW" --add openssh-server
+
+      - name: Exportar y preparar archivos
+        run: |
+          pmbootstrap export /tmp/export
+          mkdir -p salida
+          ls -la /tmp/export/
+          cp -L /tmp/export/boot.img salida/ 2>/dev/null || true
+          ROOTFS="$(readlink -f /tmp/export/$DEVICE.img)"
+          if file "$ROOTFS" | grep -qi "android sparse"; then
+            cp "$ROOTFS" salida/$DEVICE-rootfs-sparse.img
+          else
+            img2simg "$ROOTFS" salida/$DEVICE-rootfs-sparse.img
+          fi
+          APORTS="$(pmbootstrap config aports)"
+          find "$APORTS/device" -path "*device-$DEVICE/deviceinfo" -exec cp {} salida/deviceinfo.txt \;
+          {
+            echo "Dispositivo: $DEVICE"
+            echo "Canal: $CANAL"
+            echo "Interfaz: $UI"
+            echo "pmaports: $(git -C "$APORTS" rev-parse --short HEAD)"
+            echo "Fecha: $(date -u)"
+          } > salida/info.txt
+          (cd salida && sha256sum * > SHA256SUMS.txt)
+          ls -la salida
+
+      - name: Subir imagen
+        uses: actions/upload-artifact@v4
+        with:
+          name: postmarketos-${{ env.DEVICE }}-${{ env.CANAL }}-${{ env.UI }}
+          path: salida/
+          compression-level: 6
+          retention-days: 14
+
+      - name: Log de pmbootstrap si falla
+        if: failure()
+        run: tail -n 300 "$(pmbootstrap config work)/log.txt" || true
