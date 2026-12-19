@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - "brisa/**"
+      - "brisa-logo/**"
       - ".github/workflows/brisa.yml"
 
 jobs:
@@ -24,6 +25,7 @@ jobs:
           path: |
             .cache-cargo
             brisa/target
+            brisa-logo/target
           key: brisa-armv7-alpine323-${{ hashFiles('brisa/Cargo.lock') }}
           restore-keys: brisa-armv7-alpine323-
 
@@ -35,16 +37,20 @@ jobs:
             -w /src/brisa alpine:3.23 sh -euxc '
               apk add --no-cache rust cargo pkgconf libinput-dev eudev-dev libseat-dev mesa-dev libdrm-dev libxkbcommon-dev file
               rustc --version
-              cargo build --release --locked
+              # brisa-logo, estático: se ejecuta en el initramfs, sin librerías
+              (cd ../brisa-logo && RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked)
+              file ../brisa-logo/target/release/brisa-logo | tee /dev/stderr | grep -q "static"
+              BRISA_LOGO_BIN=/src/brisa-logo/target/release/brisa-logo cargo build --release --locked
               file target/release/brisa
               ls -la target/release/brisa
             '
-          sudo chown -R "$(id -u):$(id -g)" brisa/target .cache-cargo
+          sudo chown -R "$(id -u):$(id -g)" brisa/target brisa-logo/target .cache-cargo
 
       - name: Preparar artefacto
         run: |
           mkdir -p salida
           cp brisa/target/release/brisa salida/
+          cp brisa-logo/target/release/brisa-logo salida/
           cp brisa/README.md salida/LEEME.md
           (cd salida && sha256sum * > SHA256SUMS.txt)
 

@@ -28,7 +28,13 @@ const PARTICION_BOOT: &str = "/dev/disk/by-partlabel/boot";
 const DESPLAZAMIENTO_LK2ND: usize = 512 * 1024;
 const REGISTRO: &str = "/run/brisa.log";
 /// Sin logo de postmarketOS, sin mensajes y la consola en tty2 (que no se ve).
-const CMDLINE_BRISA: &str = "pmos.nosplash quiet loglevel=1 vt.global_cursor_default=0 console=tty2";
+const CMDLINE_BRISA: &str = "quiet loglevel=1 vt.global_cursor_default=0 console=tty2";
+/// Parámetro que marca que el arranque ya es el de Brisa.
+const SEÑAL_CMDLINE: &str = "vt.global_cursor_default=0";
+/// brisa-logo (dibuja el Gema sin textos) va en lugar de pbsplash.
+static BRISA_LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/brisa-logo"));
+const PBSPLASH: &str = "/usr/bin/pbsplash";
+const PBSPLASH_ORIGINAL: &str = "/usr/bin/pbsplash.pmos";
 const MARCA: &str = "#brisa# ";
 const PAQUETES: &[&str] = &["libinput", "eudev", "libseat", "mesa-gbm", "mesa-egl", "mesa-gles", "mesa-dri-gallium"];
 
@@ -159,7 +165,8 @@ pub fn instalar() -> Resultado {
         0o600,
     )?;
 
-    println!("6/7 Arranque sin logos ni textos");
+    println!("6/7 Arranque sin logos ni textos de postmarketOS (Gema desde el principio)");
+    poner_brisa_logo(true)?;
     arranque_silencioso(true)?;
 
     println!("7/7 Arranque automático (lo antes posible, con el logo y la barra de carga)");
@@ -197,6 +204,9 @@ pub fn desinstalar() -> Resultado {
     ejecutar("rc-update", &["del", "brisa", "default"]);
     for nivel in ["sysinit", "boot", "default"] {
         ejecutar("rc-update", &["del", "brisa", nivel]);
+    }
+    if let Err(e) = poner_brisa_logo(false) {
+        println!("  (aviso) no se pudo restaurar pbsplash: {e}");
     }
     if let Err(e) = arranque_silencioso(false) {
         println!("  (aviso) no se pudo restaurar el arranque: {e}");
@@ -256,7 +266,7 @@ fn arranque_silencioso(activar: bool) -> Resultado {
         return Err("mkinitfs falló: el arranque no se ha cambiado".into());
     }
     let ext = fs::read_to_string(EXTLINUX).unwrap_or_default();
-    let ok = ext.contains("pmos.nosplash") == activar;
+    let ok = ext.contains(SEÑAL_CMDLINE) == activar;
     println!("  {EXTLINUX}: {}", if ok { "actualizado" } else { "¡NO se ha actualizado!" });
     if !ok {
         return Err("extlinux.conf no recoge los cambios".into());
@@ -274,7 +284,7 @@ fn actualizar_boot_lk2nd(activar: bool) -> Resultado {
         return Err(format!("{BOOT_IMG} no es un boot.img válido").into());
     }
     let cmdline = String::from_utf8_lossy(&nuevo[64..64 + 512]).to_string();
-    if cmdline.contains("pmos.nosplash") != activar {
+    if cmdline.contains(SEÑAL_CMDLINE) != activar {
         return Err(format!("{BOOT_IMG} no lleva los parámetros esperados: {}", cmdline.trim_end_matches('\0')).into());
     }
     let mut part = fs::OpenOptions::new().read(true).write(true).open(PARTICION_BOOT)?;
@@ -376,7 +386,7 @@ mod pruebas {
     #[test]
     fn deviceinfo_ida_y_vuelta() {
         let a = transformar_deviceinfo(DI, true);
-        assert!(a.contains("pmos.nosplash") && a.ends_with("# brisa\n"), "{a}");
+        assert!(a.contains(SEÑAL_CMDLINE) && !a.contains("pmos.nosplash") && a.ends_with("# brisa\n"), "{a}");
         assert_eq!(transformar_deviceinfo(&a, true), a, "reinstalar no duplica");
         assert_eq!(transformar_deviceinfo(&a, false), DI);
     }
@@ -397,4 +407,28 @@ mod pruebas {
         assert_eq!(transformar_inittab(&a, true), a);
         assert_eq!(transformar_inittab(&a, false), TAB);
     }
+}
+
+/// Pone brisa-logo en lugar de pbsplash (guardando el original), o lo deshace.
+/// postmarketOS lo lanza en el initramfs y al apagar: así solo se ve el Gema.
+fn poner_brisa_logo(activar: bool) -> Resultado {
+    if activar {
+        if BRISA_LOGO.is_empty() {
+            println!("  (aviso) esta compilación no incluye brisa-logo; se deja pbsplash");
+            return Ok(());
+        }
+        if !Path::new(PBSPLASH_ORIGINAL).exists() && Path::new(PBSPLASH).exists() {
+            fs::rename(PBSPLASH, PBSPLASH_ORIGINAL)?;
+            println!("  pbsplash original guardado en {PBSPLASH_ORIGINAL}");
+        }
+        let temporal = format!("{PBSPLASH}.nuevo");
+        fs::write(&temporal, BRISA_LOGO)?;
+        fs::set_permissions(&temporal, fs::Permissions::from_mode(0o755))?;
+        fs::rename(&temporal, PBSPLASH)?;
+        println!("  {PBSPLASH} → brisa-logo (Gema sin textos)");
+    } else if Path::new(PBSPLASH_ORIGINAL).exists() {
+        fs::rename(PBSPLASH_ORIGINAL, PBSPLASH)?;
+        println!("  pbsplash original restaurado");
+    }
+    Ok(())
 }

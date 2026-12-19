@@ -170,15 +170,23 @@ pub fn ejecutar(con_arranque: bool) -> Result<(), Box<dyn std::error::Error>> {
     while !std::path::Path::new("/dev/dri/card0").exists() && espera.elapsed() < Duration::from_secs(20) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    if espera.elapsed() > Duration::from_millis(100) {
-        info!("La pantalla apareció tras {:.1} s de espera", espera.elapsed().as_secs_f32());
-    }
     let ruta_gpu = smithay::backend::udev::primary_gpu(sesion.seat())
         .ok()
         .flatten()
         .unwrap_or_else(|| "/dev/dri/card0".into());
     info!("GPU: {}", ruta_gpu.display());
-    let fd = sesion.open(&ruta_gpu, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)?;
+    // Al principio del arranque udev aún no ha dado permisos al grupo video.
+    let fd = loop {
+        match sesion.open(&ruta_gpu, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK) {
+            Ok(fd) => break fd,
+            Err(e) if espera.elapsed() < Duration::from_secs(30) => {
+                tracing::debug!("Pantalla aún no disponible ({e}); reintento");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    info!("Pantalla abierta a los {:.1} s de esperar", espera.elapsed().as_secs_f32());
     let fd = DrmDeviceFd::new(DeviceFd::from(fd));
     let (mut drm, aviso_drm) = DrmDevice::new(fd.clone(), true)?;
     let gbm = GbmDevice::new(fd.clone())?;

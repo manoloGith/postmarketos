@@ -25,9 +25,13 @@ doas ./brisa --instalar        # servicio OpenRC, permisos de brillo y de apagad
 doas rc-service brisa start    # arrancarla ya, sin reiniciar
 ```
 
-Además deja el arranque **sin logos ni textos de postmarketOS**: añade `pmos.nosplash quiet loglevel=1 vt.global_cursor_default=0 console=tty2` en `/etc/deviceinfo`, quita el login de `tty1` y regenera el arranque con `mkinitfs`. Brisa arranca en el nivel `sysinit` de OpenRC, en cuanto la pantalla está disponible (la táctil se incorpora cuando udev la detecta); como lk2nd arranca el boot.img grabado a 512 KiB en la partición boot, el instalador también lo actualiza ahí (comprobando antes que lk2nd está en su sitio), y muestra el logo **Gema** con una barra de carga que avanza según los servicios que van arrancando.
+Además deja el arranque **sin logos ni textos de postmarketOS**: pone `brisa-logo` en lugar de `pbsplash`, añade `quiet loglevel=1 vt.global_cursor_default=0 console=tty2` en `/etc/deviceinfo`, quita el login de `tty1` y regenera el arranque con `mkinitfs`. Brisa arranca en el nivel `sysinit` de OpenRC, en cuanto la pantalla está disponible (la táctil se incorpora cuando udev la detecta); como lk2nd arranca el boot.img grabado a 512 KiB en la partición boot, el instalador también lo actualiza ahí (comprobando antes que lk2nd está en su sitio), y muestra el logo **Gema** con una barra de carga que avanza según los servicios que van arrancando.
 
 La configuración queda en `/etc/conf.d/brisa` y el registro en `/run/brisa.log`. `doas brisa --desinstalar` lo deshace todo.
+
+## brisa-logo (sustituye a pbsplash)
+
+`brisa-logo/` es un programa pequeño y estático que dibuja el Gema en `/dev/fb0`, sin ningún texto, exactamente en el mismo sitio que la pantalla de carga de Brisa. `brisa --instalar` lo pone en `/usr/bin/pbsplash` (el original queda en `/usr/bin/pbsplash.pmos`), así que postmarketOS lo usa en el initramfs y al apagar o reiniciar. Si una actualización de `pbsplash` lo sobrescribe, basta con volver a ejecutar `doas brisa --instalar`.
 
 ## Logo del bootloader (sustituye al de OnePlus)
 
