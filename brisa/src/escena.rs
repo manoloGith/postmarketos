@@ -12,19 +12,20 @@ use tiny_skia::Pixmap;
 
 use crate::dibujo::{self, color, Alineacion, Fuentes, Peso};
 use crate::muelle::{rebote, Muelle};
+use crate::paneles::{Boton, CualPanel, Deslizador, Paneles};
 use crate::sistema;
 
 /// Diseño pensado para 1080×1920; se escala a la pantalla real.
 const ANCHO_DISEÑO: f32 = 1080.0;
 
-struct App {
-    clave: &'static str,
-    nombre: &'static str,
+pub(crate) struct App {
+    pub(crate) clave: &'static str,
+    pub(crate) nombre: &'static str,
     fondo: (&'static str, &'static str),
     glifo: &'static str,
 }
 
-const APPS: [App; 16] = [
+pub(crate) const APPS: [App; 16] = [
     App { clave: "notas", nombre: "Notas", fondo: ("#ffe27a", "#f5b400"), glifo: r##"<rect x="5" y="4" width="14" height="16" rx="2" fill="#fff"/><path d="M8 9h8M8 12.5h8M8 16h5" stroke="#d59a00" stroke-width="1.6" stroke-linecap="round"/>"## },
     App { clave: "fotos", nombre: "Fotos", fondo: ("#ffffff", "#e9e9ef"), glifo: r##"<g opacity=".9"><circle cx="12" cy="7.5" r="3.4" fill="#ff9f0a"/><circle cx="16.5" cy="12" r="3.4" fill="#30d158"/><circle cx="12" cy="16.5" r="3.4" fill="#0a84ff"/><circle cx="7.5" cy="12" r="3.4" fill="#ff375f"/></g>"## },
     App { clave: "musica", nombre: "Música", fondo: ("#ff6b8a", "#e5254f"), glifo: r##"<path d="M10 17V6l9-2v11" fill="none" stroke="#fff" stroke-width="2"/><circle cx="8" cy="17" r="2.6" fill="#fff"/><circle cx="17" cy="15" r="2.6" fill="#fff"/>"## },
@@ -52,15 +53,15 @@ fn factor_texto() -> f32 {
 }
 
 #[derive(Clone, Copy)]
-struct Caja {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+pub(crate) struct Caja {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
 }
 
 impl Caja {
-    fn contiene(&self, px: f32, py: f32) -> bool {
+    pub(crate) fn contiene(&self, px: f32, py: f32) -> bool {
         px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
     }
     fn lerp(a: Caja, b: Caja, p: f32) -> Caja {
@@ -72,16 +73,32 @@ impl Caja {
         }
     }
     /// Escala respecto a un punto.
-    fn escalar(self, s: f32, cx: f32, cy: f32) -> Caja {
+    pub(crate) fn escalar(self, s: f32, cx: f32, cy: f32) -> Caja {
         Caja { x: cx + (self.x - cx) * s, y: cy + (self.y - cy) * s, w: self.w * s, h: self.h * s }
     }
 }
 
-enum ModoToque {
+pub(crate) enum ModoToque {
     Nada,
     Icono(usize),
     CerrarApp,
     Menu,
+    // Paneles (paneles.rs)
+    AbrirPanel(CualPanel),
+    CerrarPanel,
+    FondoPanel,
+    BotonPanel(Boton),
+    /// (cuál, valor al empezar, y al empezar)
+    Deslizador(Deslizador, f32, f32),
+    Tarjeta(u64),
+    BorrarAvisos,
+    Banner,
+}
+
+impl ModoToque {
+    fn es_de_panel(&self) -> bool {
+        !matches!(self, ModoToque::Nada | ModoToque::Icono(_) | ModoToque::CerrarApp | ModoToque::Menu)
+    }
 }
 
 /// Acción que pide la ventana de apagado.
@@ -92,14 +109,14 @@ pub enum AccionSistema {
 }
 
 /// Ventana de apagado (pulsación larga del botón de encendido).
-struct MenuApagado {
+pub(crate) struct MenuApagado {
     /// Momento en que se confirmó una acción (para la animación de salida).
     confirmado: Option<(AccionSistema, f32)>,
     entregada: bool,
 }
 
 /// Pantalla de arranque: logo Gema y barra de progreso.
-struct Arranque {
+pub(crate) struct Arranque {
     barra: Muelle,
     pedido_fin: bool,
     terminado_en: Option<f32>,
@@ -111,18 +128,18 @@ pub static LOGO_SVG: &str = include_str!("../recursos/logo-gema.svg");
 const MENU_W: f32 = 840.0;
 const MENU_H: f32 = 600.0;
 
-struct Toque {
-    id: u32,
-    x0: f32,
-    y0: f32,
-    t0: f32,
-    x: f32,
-    y: f32,
-    modo: ModoToque,
-    muestras: Vec<(f32, f32)>, // (t, y) recientes para calcular la velocidad
+pub(crate) struct Toque {
+    pub(crate) id: u32,
+    pub(crate) x0: f32,
+    pub(crate) y0: f32,
+    pub(crate) t0: f32,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) modo: ModoToque,
+    pub(crate) muestras: Vec<(f32, f32)>, // (t, y) recientes para calcular la velocidad
 }
 
-struct Texturas {
+pub(crate) struct Texturas {
     fondo: GlesTexture,
     iconos: Vec<GlesTexture>,
     etiquetas: Vec<GlesTexture>,
@@ -141,29 +158,30 @@ struct Texturas {
 }
 
 pub struct Escena {
-    ancho: f32,
-    alto: f32,
-    e: f32,
+    pub(crate) ancho: f32,
+    pub(crate) alto: f32,
+    pub(crate) e: f32,
     /// Escala de los textos (la pantalla del OnePlus One es muy densa).
-    tx: f32,
-    fuentes: Fuentes,
-    tex: Texturas,
-    t: f32,
-    minuto: String,
-    toque: Option<Toque>,
-    app_abierta: Option<usize>,
-    abrir: Muelle,
-    arrastre: Muelle,
-    pulsar: Muelle,
-    menu: Option<MenuApagado>,
-    menu_m: Muelle,
-    arranque: Option<Arranque>,
+    pub(crate) tx: f32,
+    pub(crate) fuentes: Fuentes,
+    pub(crate) tex: Texturas,
+    pub(crate) t: f32,
+    pub(crate) minuto: String,
+    pub(crate) toque: Option<Toque>,
+    pub(crate) app_abierta: Option<usize>,
+    pub(crate) abrir: Muelle,
+    pub(crate) arrastre: Muelle,
+    pub(crate) pulsar: Muelle,
+    pub(crate) menu: Option<MenuApagado>,
+    pub(crate) menu_m: Muelle,
+    pub(crate) arranque: Option<Arranque>,
+    pub(crate) paneles: Paneles,
     /// Momento en que empieza la entrada de los iconos.
-    t_intro: f32,
-    sucio: bool,
+    pub(crate) t_intro: f32,
+    pub(crate) sucio: bool,
 }
 
-fn subir(r: &mut GlesRenderer, l: Pixmap) -> Result<GlesTexture, GlesError> {
+pub(crate) fn subir(r: &mut GlesRenderer, l: Pixmap) -> Result<GlesTexture, GlesError> {
     let (w, h) = (l.width() as i32, l.height() as i32);
     // tiny-skia guarda RGBA premultiplicado: en memoria es ABGR8888 (little endian).
     let t = r.import_memory(l.data(), Fourcc::Abgr8888, (w, h).into(), false)?;
@@ -255,6 +273,7 @@ impl Escena {
             menu: None,
             menu_m: Muelle::new(0.0, 260.0, 0.18),
             arranque: None,
+            paneles: Paneles::new(),
             t_intro: 0.0,
             sucio: true,
         };
@@ -262,7 +281,7 @@ impl Escena {
         Ok(esc)
     }
 
-    fn pintar_icono(fuentes: &Fuentes, app: &App, lado: u32) -> Pixmap {
+    pub(crate) fn pintar_icono(fuentes: &Fuentes, app: &App, lado: u32) -> Pixmap {
         let svg = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0.3" y1="0" x2="0.7" y2="1"><stop offset="0" stop-color="{}"/><stop offset="1" stop-color="{}"/></linearGradient></defs><rect width="120" height="120" rx="30" fill="url(#g)"/><g transform="translate(28 28) scale(2.6667)">{}</g></svg>"##,
             app.fondo.0, app.fondo.1, app.glifo
@@ -309,8 +328,11 @@ impl Escena {
         if self.toque.is_some() {
             return; // de momento, un solo dedo
         }
+        let de_panel = if self.menu.is_none() { self.toque_paneles(x, y) } else { None };
         let modo = if self.menu.is_some() {
             ModoToque::Menu
+        } else if let Some(m) = de_panel {
+            m
         } else if self.app_abierta.is_some() {
             if y > self.alto - 130.0 * self.e && self.abrir.objetivo > 0.5 {
                 ModoToque::CerrarApp
@@ -335,6 +357,15 @@ impl Escena {
         toque.y = y;
         toque.muestras.push((t, y));
         toque.muestras.retain(|(ts, _)| t - *ts < 0.08);
+        if toque.modo.es_de_panel() {
+            let (x0, y0) = (toque.x0, toque.y0);
+            let mut modo = std::mem::replace(&mut toque.modo, ModoToque::Nada);
+            self.mover_paneles(&mut modo, x0, y0, x, y);
+            if let Some(tq) = self.toque.as_mut() {
+                tq.modo = modo;
+            }
+            return;
+        }
         let (dx, dy) = (x - toque.x0, y - toque.y0);
         match toque.modo {
             ModoToque::Icono(_) if dx.hypot(dy) > 30.0 * self.e => {
@@ -378,6 +409,15 @@ impl Escena {
             }
             ModoToque::Menu => self.toque_menu(toque.x, toque.y),
             ModoToque::Nada => {}
+            modo => {
+                // Velocidad vertical (pantallas/s, hacia abajo positiva) y si fue un toque quieto.
+                let v = match (toque.muestras.first(), toque.muestras.last()) {
+                    (Some(a), Some(b)) if b.0 > a.0 => (b.1 - a.1) / (b.0 - a.0) / self.alto,
+                    _ => 0.0,
+                };
+                let quieto = (toque.x - toque.x0).hypot(toque.y - toque.y0) < 24.0 * self.e;
+                self.soltar_paneles(modo, toque.x, toque.y, v, quieto);
+            }
         }
         self.sucio = true;
     }
@@ -480,6 +520,11 @@ impl Escena {
     }
 
     pub fn toque_cancelar(&mut self) {
+        if self.toque.as_ref().is_some_and(|t| t.modo.es_de_panel()) {
+            let t = self.toque.take().unwrap();
+            self.soltar_paneles(t.modo, t.x, t.y, 0.0, false);
+            return;
+        }
         if let Some(t) = self.toque.as_ref() {
             let id = t.id;
             self.toque.as_mut().unwrap().modo = ModoToque::Nada;
@@ -488,7 +533,7 @@ impl Escena {
         self.arrastre.ir_a(0.0);
     }
 
-    fn abrir_app(&mut self, i: usize) {
+    pub(crate) fn abrir_app(&mut self, i: usize) {
         self.app_abierta = Some(i);
         self.arrastre.fijar(0.0, 0.0);
         self.abrir.fijar(0.0, 0.0);
@@ -511,6 +556,7 @@ impl Escena {
         vivo |= self.arrastre.avanzar(dt);
         vivo |= self.pulsar.avanzar(dt);
         vivo |= self.menu_m.avanzar(dt);
+        vivo |= self.avanzar_paneles(dt);
         if self.menu.is_some() && self.menu_m.objetivo == 0.0 && self.menu_m.en_reposo() {
             self.menu = None; // las texturas se sueltan en preparar()
             vivo = true;
@@ -558,6 +604,7 @@ impl Escena {
             (None, true) => self.tex.app = None, // libera la memoria de la GPU
             _ => {}
         }
+        self.preparar_paneles(r)?;
         match &self.menu {
             Some(m) => {
                 if self.tex.menu.is_none() {
@@ -844,6 +891,9 @@ impl Escena {
         let p = Caja { x: (self.ancho - pw) / 2.0, y: self.alto - 33.0 * self.e - ph, w: pw, h: ph };
         pintar(frame, pc, p, 1.0 - k)?;
         pintar(frame, &self.tex.pastilla_oscura, p, k)?;
+
+        // Centro de control, notificaciones y banners
+        self.dibujar_paneles(frame)?;
 
         // Pantalla de arranque
         if let Some(a) = &self.arranque {

@@ -13,13 +13,14 @@ use smithay::utils::{Rectangle, Transform};
 use crate::escena::Escena;
 
 enum Accion {
+    Aviso(&'static str, &'static str, Option<usize>),
     MenuApagado,
     Bajar(f32, f32),
     Mover(f32, f32),
     Subir,
 }
 
-pub fn ejecutar(dir: &Path, ancho: i32, alto: i32, todas: bool, con_arranque: bool) -> Result<(), Box<dyn std::error::Error>> {
+pub fn ejecutar(dir: &Path, ancho: i32, alto: i32, todas: bool, con_arranque: bool, paneles: bool) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(dir)?;
     let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay)? };
     let contexto = EGLContext::new(&display)?;
@@ -63,11 +64,17 @@ pub fn ejecutar(dir: &Path, ancho: i32, alto: i32, todas: bool, con_arranque: bo
     guion.push((10.0, Accion::Subir));
 
     let fps = 30.0;
+    if paneles {
+        escena.paneles.simulado = true;
+        guion = guion_paneles(w, h, e);
+    }
     for (t, _) in guion.iter_mut() {
         *t += desfase;
     }
-    let total = 11.2 + desfase;
-    let clave: Vec<f32> = if con_arranque {
+    let total = if paneles { 9.2 } else { 11.2 + desfase };
+    let clave: Vec<f32> = if paneles {
+        vec![2.8, 3.35, 3.75, 4.5, 5.3, 6.0, 6.9, 7.75, 8.75]
+    } else if con_arranque {
         vec![0.3, 1.2, 2.4, 3.2, 3.45, 3.7, 4.2, 5.6]
     } else {
         vec![0.4, 2.2, 2.9, 3.4, 4.75, 4.95, 5.4, 6.6, 8.1, 9.1, 9.6, 10.25, 11.0]
@@ -85,6 +92,9 @@ pub fn ejecutar(dir: &Path, ancho: i32, alto: i32, todas: bool, con_arranque: bo
         while idx_guion < guion.len() && guion[idx_guion].0 <= t {
             match guion[idx_guion].1 {
                 Accion::MenuApagado => escena.abrir_menu_apagado(),
+                Accion::Aviso(t, c, i) => {
+                    escena.nuevo_aviso(t, c, i);
+                }
                 Accion::Bajar(x, y) => escena.toque_inicio(0, x, y),
                 Accion::Mover(x, y) => escena.toque_mover(0, x, y),
                 Accion::Subir => escena.toque_fin(0),
@@ -115,4 +125,40 @@ pub fn ejecutar(dir: &Path, ancho: i32, alto: i32, todas: bool, con_arranque: bo
     }
     println!("Memoria de este proceso al terminar: {:.1} MB", crate::sistema::memoria_propia());
     Ok(())
+}
+
+/// Centro de control y notificaciones (con controles simulados).
+fn guion_paneles(w: f32, h: f32, e: f32) -> Vec<(f32, Accion)> {
+    let mut g = Vec::new();
+    let arrastrar = |g: &mut Vec<(f32, Accion)>, t0: f32, desde: (f32, f32), hasta: (f32, f32)| {
+        g.push((t0, Accion::Bajar(desde.0, desde.1)));
+        for k in 1..=10 {
+            let p = k as f32 / 10.0;
+            g.push((t0 + 0.03 * k as f32, Accion::Mover(desde.0 + (hasta.0 - desde.0) * p, desde.1 + (hasta.1 - desde.1) * p)));
+        }
+        g.push((t0 + 0.34, Accion::Subir));
+    };
+    let tocar = |g: &mut Vec<(f32, Accion)>, t0: f32, x: f32, y: f32| {
+        g.push((t0, Accion::Bajar(x, y)));
+        g.push((t0 + 0.08, Accion::Subir));
+    };
+    // Centro de control: desde la mitad derecha de arriba
+    arrastrar(&mut g, 2.4, (w * 0.8, 30.0 * e), (w * 0.8, h * 0.5));
+    // Bluetooth (3.er botón): encender
+    tocar(&mut g, 3.5, (72.0 + 117.0) * e, (200.0 + 310.0) * e);
+    // Brillo: subir
+    arrastrar(&mut g, 3.9, ((558.0 + 100.0) * e, (686.0 + 300.0) * e), ((558.0 + 100.0) * e, (686.0 + 120.0) * e));
+    // Tocar fuera: cerrar
+    tocar(&mut g, 4.7, w / 2.0, h * 0.93);
+    // Llegan avisos (el último sale como banner)
+    g.push((5.0, Accion::Aviso("Arranque completado", "Listo en 18,4 s desde que pulsaste el botón", None)));
+    g.push((5.05, Accion::Aviso("Wi-Fi conectado", "Conectado a MiCasa_5G", None)));
+    g.push((5.1, Accion::Aviso("Notas", "Recordatorio: probar el centro de control", Some(0))));
+    // Notificaciones: desde la mitad izquierda de arriba
+    arrastrar(&mut g, 6.2, (w * 0.2, 30.0 * e), (w * 0.2, h * 0.5));
+    // Descartar la primera deslizándola a la izquierda
+    arrastrar(&mut g, 7.2, (w * 0.6, (600.0 + 100.0) * e), (w * 0.05, (600.0 + 110.0) * e));
+    // Cerrar deslizando hacia arriba
+    arrastrar(&mut g, 8.1, (w / 2.0, h * 0.85), (w / 2.0, h * 0.3));
+    g
 }

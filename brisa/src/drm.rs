@@ -15,7 +15,8 @@ use smithay::backend::renderer::{Bind, Frame, Renderer};
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as EventoSesion, Session};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay::reexports::calloop::{EventLoop, LoopHandle};
+use smithay::reexports::calloop::generic::Generic;
+use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction};
 use smithay::reexports::drm::control::{connector, Device as _, ModeTypeFlags};
 use smithay::reexports::input::Libinput;
 use smithay::reexports::rustix::fs::OFlags;
@@ -29,6 +30,25 @@ use crate::pantalla::Pantalla;
 const BOTON_ENCENDIDO: u32 = 116 + 8;
 /// Pulsación larga del botón de encendido.
 const PULSACION_LARGA: Duration = Duration::from_millis(600);
+
+/// Socket local por el que otros programas envían avisos (`brisa --notificar`).
+pub const SOCKET_AVISOS: &str = "/tmp/brisa-avisos.sock";
+
+/// `brisa --notificar "Título" "Texto"`: envía un aviso a Brisa.
+pub fn enviar_aviso(titulo: &str, texto: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    let mut s = std::os::unix::net::UnixStream::connect(SOCKET_AVISOS).map_err(|e| format!("Brisa no está en marcha ({e})"))?;
+    s.write_all(format!("{titulo}\x1f{texto}").as_bytes())?;
+    Ok(())
+}
+
+/// Estado anterior para generar avisos cuando algo cambia.
+#[derive(Default)]
+struct Vigilancia {
+    bateria_baja: bool,
+    cargando: Option<bool>,
+    wifi: Option<bool>,
+}
 
 /// Segundos sin tocar la pantalla antes de apagarla (BRISA_APAGADO, por defecto 30).
 fn apagado_tras() -> Duration {
@@ -56,6 +76,7 @@ struct Estado {
     pulsaciones: u64,
     menu_por_boton: bool,
     bucle: LoopHandle<'static, Estado>,
+    vigilancia: Vigilancia,
 }
 
 impl Estado {
@@ -92,8 +113,52 @@ impl Estado {
         Ok(())
     }
 
+    /// Nuevo aviso: banner y, si hace falta, encender la pantalla.
+    fn aviso(&mut self, titulo: &str, texto: &str, icono: Option<usize>) {
+        info!("Aviso: {titulo} — {texto}");
+        if self.escena.nuevo_aviso(titulo, texto, icono) {
+            self.encender_pantalla();
+        }
+        self.despertar();
+    }
+
+    /// Cada pocos segundos: avisos cuando cambian la batería, el cargador o el Wi-Fi.
+    fn vigilar(&mut self) {
+        let bat = crate::sistema::bateria();
+        if let Some(p) = bat.porcentaje {
+            let baja = p <= 15 && !bat.cargando;
+            if baja && !self.vigilancia.bateria_baja {
+                self.aviso("Batería baja", &format!("Queda un {p} %. Conecta el cargador."), None);
+            }
+            self.vigilancia.bateria_baja = baja;
+        }
+        if let Some(antes) = self.vigilancia.cargando.replace(bat.cargando) {
+            if antes != bat.cargando {
+                let texto = match bat.porcentaje {
+                    Some(p) => format!("Batería al {p} %"),
+                    None => String::new(),
+                };
+                self.aviso(if bat.cargando { "Cargando" } else { "Cargador desconectado" }, &texto, None);
+            }
+        }
+        let wifi = crate::sistema::wifi().is_some();
+        if let Some(antes) = self.vigilancia.wifi.replace(wifi) {
+            if antes != wifi {
+                if wifi {
+                    let red = crate::control::red_wifi().unwrap_or_else(|| "la red Wi-Fi".into());
+                    self.aviso("Wi-Fi conectado", &format!("Conectado a {red}"), None);
+                } else {
+                    self.aviso("Wi-Fi desconectado", "Sin conexión a ninguna red", None);
+                }
+            }
+        }
+    }
+
     fn apagar_pantalla(&mut self) {
         info!("Pantalla apagada");
+        if self.escena.panel_abierto() {
+            self.escena.cerrar_panel();
+        }
         self.escena.toque_cancelar();
         self.escena.cerrar_menu_apagado();
         self.dedo_en_pantalla = false;
@@ -248,6 +313,7 @@ pub fn ejecutar(con_arranque: bool) -> Result<(), Box<dyn std::error::Error>> {
         pulsaciones: 0,
         menu_por_boton: false,
         bucle: manejador.clone(),
+        vigilancia: Vigilancia::default(),
     };
 
     // Vblank: el fotograma ya está en pantalla.
@@ -358,6 +424,7 @@ pub fn ejecutar(con_arranque: bool) -> Result<(), Box<dyn std::error::Error>> {
     let limite = apagado_tras();
     info!("La pantalla se apagará tras {} s sin uso", limite.as_secs());
     manejador.insert_source(Timer::from_duration(Duration::from_secs(5)), move |_, _, st| {
+        st.vigilar();
         if st.pantalla.encendida()
             && !st.dedo_en_pantalla
             && !st.escena.menu_abierto()
@@ -385,6 +452,12 @@ pub fn ejecutar(con_arranque: bool) -> Result<(), Box<dyn std::error::Error>> {
                 if listo {
                     crate::arranque::guardar_duracion(t);
                     info!("Arranque terminado en {t:.1} s");
+                    let total = std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f32>().ok());
+                    let texto = match total {
+                        Some(u) => format!("Listo en {u:.1} s desde que pulsaste el botón"),
+                        None => format!("Listo en {t:.1} s"),
+                    };
+                    st.aviso("Arranque completado", &texto, None);
                 } else {
                     warn!("Arranque: tope de 45 s alcanzado sin que OpenRC terminara");
                 }
@@ -393,6 +466,32 @@ pub fn ejecutar(con_arranque: bool) -> Result<(), Box<dyn std::error::Error>> {
                 TimeoutAction::ToDuration(Duration::from_millis(100))
             }
         })?;
+    }
+
+    // Avisos de otros programas: brisa --notificar "Título" "Texto"
+    let _ = std::fs::remove_file(SOCKET_AVISOS);
+    match std::os::unix::net::UnixListener::bind(SOCKET_AVISOS) {
+        Ok(oyente) => {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(SOCKET_AVISOS, std::fs::Permissions::from_mode(0o600));
+            oyente.set_nonblocking(true)?;
+            manejador.insert_source(Generic::new(oyente, Interest::READ, Mode::Level), |_, oyente, st| {
+                use std::io::Read;
+                while let Ok((mut c, _)) = oyente.accept() {
+                    let _ = c.set_read_timeout(Some(Duration::from_millis(200)));
+                    let mut buf = Vec::new();
+                    let _ = c.by_ref().take(4096).read_to_end(&mut buf);
+                    let texto = String::from_utf8_lossy(&buf).to_string();
+                    let (titulo, cuerpo) = texto.split_once('\x1f').unwrap_or((texto.as_str(), ""));
+                    if !titulo.trim().is_empty() {
+                        st.aviso(titulo.trim(), cuerpo.trim(), None);
+                    }
+                }
+                Ok(PostAction::Continue)
+            })?;
+            info!("Avisos: escuchando en {SOCKET_AVISOS}");
+        }
+        Err(e) => warn!("No se pudo crear {SOCKET_AVISOS}: {e}"),
     }
 
     estado.pintar();

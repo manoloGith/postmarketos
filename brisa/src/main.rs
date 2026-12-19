@@ -12,6 +12,8 @@ mod escena;
 mod instalar;
 mod logo_oneplus;
 mod muelle;
+mod paneles;
+mod control;
 mod pantalla;
 mod sistema;
 
@@ -34,7 +36,8 @@ fn main() {
         }
         let todas = args.iter().any(|a| a == "--todas");
         let con_arranque = args.iter().any(|a| a == "--arranque");
-        captura::ejecutar(std::path::Path::new(&dir), w, h, todas, con_arranque)
+        let paneles = args.iter().any(|a| a == "--paneles");
+        captura::ejecutar(std::path::Path::new(&dir), w, h, todas, con_arranque, paneles)
     } else if args.iter().any(|a| a == "--instalar") {
         instalar::instalar()
     } else if args.iter().any(|a| a == "--logo-oneplus") {
@@ -45,6 +48,11 @@ fn main() {
         match (args.get(i + 1), args.get(i + 2)) {
             (Some(a), Some(b)) => logo_oneplus::prueba(a, b),
             _ => Err("uso: brisa --logo-oneplus-prueba original.bin nueva.bin".into()),
+        }
+    } else if let Some(i) = args.iter().position(|a| a == "--notificar") {
+        match args.get(i + 1) {
+            Some(t) => drm::enviar_aviso(t, args.get(i + 2).map(String::as_str).unwrap_or("")),
+            None => Err("uso: brisa --notificar \"Título\" [\"Texto\"]".into()),
         }
     } else if let Some(i) = args.iter().position(|a| a == "--sistema") {
         instalar::sistema(args.get(i + 1).map(String::as_str).unwrap_or(""))

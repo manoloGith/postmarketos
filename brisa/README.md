@@ -12,6 +12,20 @@ Interfaz táctil ligera, escrita en Rust con [Smithay](https://github.com/Smitha
 - En reposo no se pinta nada (0 % de CPU); solo se redibuja con un toque, una animación o el cambio de minuto.
 - Las fuentes se leen directamente del binario, sin copiarlas a RAM.
 
+## Centro de control y notificaciones
+
+- **Deslizar hacia abajo desde la mitad derecha de arriba: centro de control.** Todo actúa de verdad sobre el móvil, y lo que el móvil no tiene no se muestra:
+  - Modo avión, Wi-Fi y Bluetooth (rfkill; NetworkManager reacciona solo), linterna (LED del flash) y «No molestar».
+  - Deslizadores de brillo (retroiluminación) y volumen (ALSA con `amixer`).
+  - Batería, red Wi-Fi conectada y memoria, y accesos a Ajustes y al menú de apagado.
+- **Deslizar hacia abajo desde la mitad izquierda: notificaciones.** Hora grande, tarjetas (se descartan deslizándolas a la izquierda) y «Borrar».
+- Los dos siguen al dedo y se cierran deslizando hacia arriba o tocando fuera.
+- **Avisos:** al llegar uno baja un banner (no con «No molestar») y, si la pantalla estaba apagada, se enciende. Brisa avisa sola de batería baja, cargador, Wi-Fi y fin del arranque. Cualquier programa puede enviar uno:
+
+```sh
+brisa --notificar "Título" "Texto"
+```
+
 ## Botón de encendido y arranque automático
 
 - **Pulsación corta:** apaga o enciende la pantalla.

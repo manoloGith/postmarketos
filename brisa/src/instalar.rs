@@ -36,7 +36,7 @@ static BRISA_LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/brisa-logo"
 const PBSPLASH: &str = "/usr/bin/pbsplash";
 const PBSPLASH_ORIGINAL: &str = "/usr/bin/pbsplash.pmos";
 const MARCA: &str = "#brisa# ";
-const PAQUETES: &[&str] = &["libinput", "eudev", "libseat", "mesa-gbm", "mesa-egl", "mesa-gles", "mesa-dri-gallium"];
+const PAQUETES: &[&str] = &["libinput", "eudev", "libseat", "mesa-gbm", "mesa-egl", "mesa-gles", "mesa-dri-gallium", "alsa-utils"];
 
 type Resultado = Result<(), Box<dyn std::error::Error>>;
 
@@ -131,29 +131,34 @@ pub fn instalar() -> Resultado {
     }
 
     println!("3/6 Grupos video e input");
-    for g in ["video", "input"] {
+    for g in ["video", "input", "audio"] {
         ejecutar("addgroup", &[&usuario, g]);
     }
 
-    println!("4/6 Permiso para apagar la pantalla (brillo)");
+    println!("4/6 Permisos para el centro de control (brillo, Wi-Fi, Bluetooth, linterna)");
     escribir(
         UDEV,
-        "# Creado por `brisa --instalar`: el grupo video puede cambiar el brillo\n\
-         SUBSYSTEM==\"backlight\", ACTION==\"add\", RUN+=\"/bin/chgrp video /sys%p/brightness /sys%p/bl_power\", RUN+=\"/bin/chmod g+w /sys%p/brightness /sys%p/bl_power\"\n",
+        "# Creado por `brisa --instalar`: el grupo video controla brillo, radios y LED\n\
+         SUBSYSTEM==\"backlight\", ACTION==\"add\", RUN+=\"/bin/chgrp video /sys%p/brightness /sys%p/bl_power\", RUN+=\"/bin/chmod g+w /sys%p/brightness /sys%p/bl_power\"\n\
+         SUBSYSTEM==\"rfkill\", ACTION==\"add\", RUN+=\"/bin/chgrp video /sys%p/soft\", RUN+=\"/bin/chmod g+w /sys%p/soft\"\n\
+         SUBSYSTEM==\"leds\", ACTION==\"add\", RUN+=\"/bin/chgrp video /sys%p/brightness\", RUN+=\"/bin/chmod g+w /sys%p/brightness\"\n",
         0o644,
     )?;
-    if let (Some(gid), Ok(dir)) = (gid_de("video"), fs::read_dir("/sys/class/backlight")) {
-        for e in dir.flatten() {
-            for f in ["brightness", "bl_power"] {
-                let p = e.path().join(f);
-                if std::os::unix::fs::chown(&p, None, Some(gid)).is_ok() {
-                    if let Ok(m) = fs::metadata(&p) {
-                        let _ = fs::set_permissions(&p, fs::Permissions::from_mode(m.permissions().mode() | 0o020));
+    if let Some(gid) = gid_de("video") {
+        for (clase, ficheros) in [("backlight", &["brightness", "bl_power"][..]), ("rfkill", &["soft"][..]), ("leds", &["brightness"][..])] {
+            let Ok(dir) = fs::read_dir(format!("/sys/class/{clase}")) else { continue };
+            for e in dir.flatten() {
+                for f in ficheros {
+                    let p = e.path().join(f);
+                    if std::os::unix::fs::chown(&p, None, Some(gid)).is_ok() {
+                        if let Ok(m) = fs::metadata(&p) {
+                            let _ = fs::set_permissions(&p, fs::Permissions::from_mode(m.permissions().mode() | 0o020));
+                        }
                     }
                 }
             }
         }
-        println!("  aplicado ya a /sys/class/backlight");
+        println!("  aplicado ya a /sys/class/backlight, rfkill y leds");
     }
 
     println!("5/6 Apagar y reiniciar sin contraseña (solo esas dos órdenes)");
