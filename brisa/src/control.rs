@@ -46,13 +46,30 @@ pub fn radio_activa(r: Radio) -> Option<bool> {
     }))
 }
 
+/// Cambia el bloqueo de radios con /dev/rfkill: escribir en
+/// /sys/class/rfkill/*/soft exige CAP_NET_ADMIN, pero /dev/rfkill solo pide
+/// permiso de escritura en el archivo (el instalador se lo da al grupo video).
+/// Evento rfkill v1: idx u32, tipo u8, operación u8, soft u8, hard u8.
+fn rfkill_cambiar_todas(tipo: u8, bloquear: bool) -> bool {
+    use std::io::Write;
+    const CAMBIAR_TODAS: u8 = 3; // RFKILL_OP_CHANGE_ALL
+    let evento = [0, 0, 0, 0, tipo, CAMBIAR_TODAS, bloquear as u8, 0];
+    match fs::OpenOptions::new().write(true).open("/dev/rfkill").and_then(|mut f| f.write_all(&evento)) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("rfkill: {e} (¿falta `doas brisa --instalar`?)");
+            false
+        }
+    }
+}
+
 /// Encender o apagar una radio. NetworkManager reacciona solo al cambio.
 pub fn poner_radio(r: Radio, activa: bool) -> bool {
-    let mut ok = false;
-    for p in rfkill(nombre_rfkill(r)) {
-        ok |= fs::write(p.join("soft"), if activa { "0" } else { "1" }).is_ok();
-    }
-    ok
+    let tipo = match r {
+        Radio::Wifi => 1,      // RFKILL_TYPE_WLAN
+        Radio::Bluetooth => 2, // RFKILL_TYPE_BLUETOOTH
+    };
+    rfkill_cambiar_todas(tipo, !activa)
 }
 
 /// Modo avión: todas las radios apagadas.
@@ -65,13 +82,7 @@ pub fn modo_avion() -> Option<bool> {
 }
 
 pub fn poner_modo_avion(activo: bool) -> bool {
-    let mut ok = false;
-    if let Ok(d) = fs::read_dir("/sys/class/rfkill") {
-        for e in d.flatten() {
-            ok |= fs::write(e.path().join("soft"), if activo { "1" } else { "0" }).is_ok();
-        }
-    }
-    ok
+    rfkill_cambiar_todas(0, activo) // RFKILL_TYPE_ALL
 }
 
 /// Nombre de la red Wi-Fi a la que está conectado (si NetworkManager lo sabe).
@@ -162,6 +173,39 @@ pub fn poner_volumen(f: f32) -> bool {
     Command::new("amixer").args(["-q", "sset", &control, &pct]).status().is_ok_and(|s| s.success())
 }
 
+/// Pitido corto (880 Hz, 0,15 s) para oír el volumen elegido. Se genera aquí
+/// y se reproduce con `aplay`, en segundo plano para no frenar la interfaz.
+pub fn pitido() {
+    std::thread::spawn(|| {
+        use std::io::Write;
+        let muestras = pitido_pcm(48_000);
+        let hijo = Command::new("aplay")
+            .args(["-q", "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "1", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        if let Ok(mut h) = hijo {
+            if let Some(mut entrada) = h.stdin.take() {
+                let _ = entrada.write_all(&muestras);
+            }
+            let _ = h.wait();
+        }
+    });
+}
+
+/// PCM S16_LE mono: seno de 880 Hz con subida y bajada suaves (sin chasquido).
+fn pitido_pcm(frecuencia: u32) -> Vec<u8> {
+    let n = (frecuencia as f32 * 0.15) as usize;
+    let rampa = (frecuencia as f32 * 0.012) as usize;
+    let mut out = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let env = (i.min(n - 1 - i) as f32 / rampa as f32).min(1.0);
+        let v = (2.0 * std::f32::consts::PI * 880.0 * i as f32 / frecuencia as f32).sin() * env * 0.6;
+        out.extend_from_slice(&((v * i16::MAX as f32) as i16).to_le_bytes());
+    }
+    out
+}
+
 #[cfg(test)]
 mod pruebas {
     #[test]
@@ -169,5 +213,14 @@ mod pruebas {
         let texto = "Simple mixer control 'Master',0\n  Front Left: Playback 40 [63%] [on]\n";
         let pct = texto.split('[').find_map(|p| p.strip_suffix("%]").or_else(|| p.split("%]").next().filter(|_| p.contains("%]"))));
         assert_eq!(pct, Some("63"));
+    }
+
+    #[test]
+    fn el_pitido_empieza_y_acaba_en_silencio() {
+        let pcm = super::pitido_pcm(48_000);
+        assert_eq!(pcm.len(), 7200 * 2);
+        assert_eq!(&pcm[..2], &[0, 0]);
+        let ultimo = i16::from_le_bytes([pcm[pcm.len() - 2], pcm[pcm.len() - 1]]);
+        assert!(ultimo.abs() < 400);
     }
 }

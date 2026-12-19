@@ -14,9 +14,7 @@ pub fn bateria() -> Bateria {
             let p = e.path();
             let tipo = fs::read_to_string(p.join("type")).unwrap_or_default();
             if tipo.trim() == "Battery" {
-                b.porcentaje = fs::read_to_string(p.join("capacity"))
-                    .ok()
-                    .and_then(|s| s.trim().parse::<u8>().ok());
+                b.porcentaje = porcentaje_bateria(&p);
                 let estado = fs::read_to_string(p.join("status")).unwrap_or_default();
                 b.cargando = estado.trim() == "Charging" || estado.trim() == "Full";
                 break;
@@ -24,6 +22,31 @@ pub fn bateria() -> Bateria {
         }
     }
     b
+}
+
+fn leer_num(p: &std::path::Path, f: &str) -> Option<f64> {
+    fs::read_to_string(p.join(f)).ok()?.trim().parse::<f64>().ok()
+}
+
+/// Porcentaje de batería: `capacity` si el driver lo da; si no, por carga,
+/// por energía o, en último caso, por voltaje (aproximado, Li-ion 3,4–4,35 V).
+fn porcentaje_bateria(p: &std::path::Path) -> Option<u8> {
+    if let Some(c) = leer_num(p, "capacity") {
+        return Some(c.clamp(0.0, 100.0) as u8);
+    }
+    for (ahora, lleno) in [("charge_now", "charge_full"), ("charge_now", "charge_full_design"), ("energy_now", "energy_full"), ("energy_now", "energy_full_design")] {
+        if let (Some(a), Some(l)) = (leer_num(p, ahora), leer_num(p, lleno)) {
+            if l > 0.0 {
+                return Some((a / l * 100.0).clamp(0.0, 100.0).round() as u8);
+            }
+        }
+    }
+    let v = leer_num(p, "voltage_now")? / 1_000_000.0; // µV → V
+    let (min, max) = (
+        leer_num(p, "voltage_min_design").map(|x| x / 1e6).unwrap_or(3.4),
+        leer_num(p, "voltage_max_design").map(|x| x / 1e6).unwrap_or(4.35),
+    );
+    (v > 2.5).then(|| ((v - min) / (max - min) * 100.0).clamp(0.0, 100.0).round() as u8)
 }
 
 /// Calidad del enlace Wi-Fi (0-70 aprox.) si hay una interfaz inalámbrica asociada.

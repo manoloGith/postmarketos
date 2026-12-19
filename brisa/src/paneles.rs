@@ -461,7 +461,9 @@ impl Escena {
             }
             ModoToque::Deslizador(Deslizador::Volumen, _, _) => {
                 if let Some(v) = self.paneles.estado.volumen.filter(|_| !self.paneles.simulado) {
-                    control::poner_volumen(v);
+                    if control::poner_volumen(v) {
+                        control::pitido();
+                    }
                 }
             }
             ModoToque::BorrarAvisos => {

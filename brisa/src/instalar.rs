@@ -140,12 +140,12 @@ pub fn instalar() -> Resultado {
         UDEV,
         "# Creado por `brisa --instalar`: el grupo video controla brillo, radios y LED\n\
          SUBSYSTEM==\"backlight\", ACTION==\"add\", RUN+=\"/bin/chgrp video /sys%p/brightness /sys%p/bl_power\", RUN+=\"/bin/chmod g+w /sys%p/brightness /sys%p/bl_power\"\n\
-         SUBSYSTEM==\"rfkill\", ACTION==\"add\", RUN+=\"/bin/chgrp video /sys%p/soft\", RUN+=\"/bin/chmod g+w /sys%p/soft\"\n\
+         KERNEL==\"rfkill\", SUBSYSTEM==\"misc\", GROUP=\"video\", MODE=\"0664\"\n\
          SUBSYSTEM==\"leds\", ACTION==\"add\", RUN+=\"/bin/chgrp video /sys%p/brightness\", RUN+=\"/bin/chmod g+w /sys%p/brightness\"\n",
         0o644,
     )?;
     if let Some(gid) = gid_de("video") {
-        for (clase, ficheros) in [("backlight", &["brightness", "bl_power"][..]), ("rfkill", &["soft"][..]), ("leds", &["brightness"][..])] {
+        for (clase, ficheros) in [("backlight", &["brightness", "bl_power"][..]), ("leds", &["brightness"][..])] {
             let Ok(dir) = fs::read_dir(format!("/sys/class/{clase}")) else { continue };
             for e in dir.flatten() {
                 for f in ficheros {
@@ -158,7 +158,10 @@ pub fn instalar() -> Resultado {
                 }
             }
         }
-        println!("  aplicado ya a /sys/class/backlight, rfkill y leds");
+        if std::os::unix::fs::chown("/dev/rfkill", None, Some(gid)).is_ok() {
+            let _ = fs::set_permissions("/dev/rfkill", fs::Permissions::from_mode(0o664));
+        }
+        println!("  aplicado ya a /sys/class/backlight, leds y /dev/rfkill");
     }
 
     println!("5/6 Apagar y reiniciar sin contraseña (solo esas dos órdenes)");
